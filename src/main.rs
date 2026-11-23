@@ -32,7 +32,7 @@ enum Action {
         #[command(subcommand)]
         command: Cert,
     },
-    /// 管理 systemd 服务
+    /// 管理 systemd 或 OpenRC 服务
     Service {
         #[command(subcommand)]
         command: Service,

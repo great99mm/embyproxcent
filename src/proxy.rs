@@ -319,7 +319,7 @@ impl Proxy {
         } else {
             h.insert("x-forwarded-host", authority.as_str().parse()?);
             h.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-            let ip: HeaderValue = peer.ip().to_string().parse()?;
+            let ip: HeaderValue = peer.ip().to_canonical().to_string().parse()?;
             h.insert("x-forwarded-for", ip.clone());
             h.insert("x-real-ip", ip);
         }
@@ -485,7 +485,11 @@ impl Proxy {
             if method == Method::HEAD && (structured || format.is_some()) {
                 clear_representation_headers(&mut headers);
             }
-            let json = info && status == StatusCode::OK && ct.contains("json");
+            let sniff_json = info
+                && status == StatusCode::OK
+                && !ct.contains("json")
+                && (ct.is_empty() || ct.starts_with("text/plain"));
+            let json = info && status == StatusCode::OK && (ct.contains("json") || sniff_json);
             if method != Method::HEAD
                 && status.is_success()
                 && status != StatusCode::NO_CONTENT
@@ -505,7 +509,7 @@ impl Proxy {
                 // 解析和加解密在阻塞线程池执行，避免长清单占用视频转发的异步线程。
                 // 即使下游中途断开，许可也会一直保留到后台解析实际结束。
                 let proxy = self.clone();
-                let data = tokio::task::spawn_blocking(move || {
+                let (data, rewritten) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let mut ctx = Rewrite {
                         codec: &proxy.codec,
@@ -515,13 +519,23 @@ impl Proxy {
                         learned: vec![],
                         variables,
                     };
-                    let data = ctx.body(&url, &claim_headers, buf, &encoding, format, kind)?;
+                    let clear = rewrite::decoded(&buf, &encoding, limit)?;
+                    if sniff_json
+                        && format.is_none()
+                        && kind != Kind::Manifest
+                        && !clear.trim_ascii_start().starts_with(b"{")
+                    {
+                        return Ok((buf, false));
+                    }
+                    let data = ctx.body(&url, &claim_headers, &clear, format, kind)?;
                     proxy.learn(id, ctx.learned);
-                    Ok::<_, anyhow::Error>(data)
+                    Ok::<_, anyhow::Error>((data, true))
                 })
                 .await??;
-                clear_representation_headers(&mut headers);
-                headers.insert("content-length", data.len().into());
+                if rewritten {
+                    clear_representation_headers(&mut headers);
+                    headers.insert("content-length", data.len().into());
+                }
                 if let Some(fmt) = format {
                     headers.insert(
                         "content-type",

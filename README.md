@@ -54,6 +54,7 @@ upstream = "http://192.168.1.20:8096"
 
 ## 播放和资源边界
 
+- PlaybackInfo 兼容 Emby 4.9 或 Cloudflare 返回的 `text/plain; charset=utf-8` 和缺失 Content-Type 的响应。代理支持先解压 gzip 再识别 JSON 对象，普通文本保持原样。双栈监听时，上游的 `X-Forwarded-For` 和 `X-Real-IP` 使用规范化的客户端地址。
 - 普通 Emby 请求按原方法转发。播放重定向链最多跟随 10 跳，取得最终响应头的总预算为 30 秒。跨源请求按白名单传递头部，支持 Range 和 206。HTTP/1.1 Upgrade 用于 WebSocket，常规 HTTPS 支持 HTTP/1.1 和 HTTP/2。
 - 动态目标通过与目标主机名绑定的 DNS 解析器连接。默认拦截私网、回环、链路本地、保留地址、本机接口和代理域名。显式上游可以在内网。若源站使用自签证书，可在对应 `[[sites]]` 设置 `insecure_tls = true`。此选项仅为该站点显式上游关闭 TLS 证书校验，外部媒体连接仍校验证书。确需代理其他受信内网媒体源时可以设置 `server.allow_private_targets = true`。
 - 外部媒体和需要专用请求头的播放链接携带 AES-256-GCM 密封的站点、目标、到期时间、类型和必要头部。新增分片链接不会增加常驻令牌表。链接有效期为 24 小时。请保留 `data/capability.key`，或在多个实例上配置同一个 Base64 编码的 32 字节 `server.capability_key`。支持 `/emby/_ep/d/` 和 `/jellyfin/_ep/d/`。
@@ -63,19 +64,24 @@ upstream = "http://192.168.1.20:8096"
 - 自动签发的证书对位于 `data/certs/{fullchain.pem,privkey.pem}`，证书、密钥和 ACME 账号文件权限为 0600。更换证书对通过原子切换目录链接完成。
 - `log.level` 默认为 `info`，支持 `error`、`warn`、`info`、`debug`、`trace`。默认日志文件为 `logs/proxy.log`，最多四个编号归档。每份最多 10 MiB，总量最多 50 MiB。调低配额后，下一次启动会检查并裁剪已有日志。
 
-## systemd
+## 安装为系统服务
+
+以 root 执行安装。服务管理命令优先识别运行中的 systemd，其次识别 OpenRC。Alpine x86_64 可直接使用 `target/x86_64-unknown-linux-musl/release/emby-proxy` 静态文件。以下示例假定当前目录已有对应架构的二进制。
 
 ```sh
-sudo ./target/release/emby-proxy service install -c /etc/emby-proxy/config.toml
-# 编辑自动生成的配置，填写域名、凭据和上游后启动
-sudo systemctl start emby-proxy
-emby-proxy service status
-sudo emby-proxy service uninstall
+./emby-proxy service install -c /etc/emby-proxy/config.toml
+# 编辑配置，填写源站、域名和 TLS 凭据
+/usr/local/bin/emby-proxy check -c /etc/emby-proxy/config.toml
 ```
 
-安装会将当前二进制复制到 `/usr/local/bin/emby-proxy`，建立配置、数据、日志目录，写入 unit 并执行 `daemon-reload` 和 `enable`。unit 的文件描述符上限为 65536。运行中的代理收到 SIGTERM 或 SIGINT 时停止接收连接，给在途 HTTP 请求最多 30 秒完成。已有可用配置时可直接加 `--start`。可用 `--bin`、`--name` 和 `--user` 指定路径、服务名和已有系统账户。指定账户须能读取配置和手工证书。systemd 服务的环境变量可通过 unit drop-in 设置。
+在 Alpine 上用 `rc-service emby-proxy start` 启动，在 Debian 或 Ubuntu 上用 `systemctl start emby-proxy`。已有可用配置时可在安装命令后加 `--start`。两者均可用 `emby-proxy service status` 查看状态。
 
-卸载默认停止、禁用并移除 unit。`--purge` 额外移除安装器登记的二进制副本与新建配置，保留证书、数据和日志。
+- 安装器复制二进制到 `/usr/local/bin/emby-proxy`，建立配置、数据和日志目录，保留已有配置。可用 `--bin`、`--name` 和 `--user` 指定路径、服务名和已有系统账户。服务账户须能读取配置和手工证书。
+- OpenRC 使用 `/etc/init.d/<name>` 和 default 运行级别，启动前执行配置校验，由 supervise-daemon 监督进程，退出后间隔 5 秒重启。可在 `/etc/conf.d/<name>` 导出服务所需的环境变量。
+- systemd 使用 `/etc/systemd/system/<name>.service`，安装时执行 daemon-reload 和 enable。服务环境变量可通过 unit drop-in 设置。
+- 两种管理器均设置 65536 的文件描述符上限，程序按 `[log]` 配置写入有界轮转文件。运行中收到 SIGTERM 或 SIGINT 时停止接收连接，给在途 HTTP 请求最多 30 秒完成。
+
+`emby-proxy service uninstall` 会停止服务，移除开机启动项及生成的服务文件。`--purge` 额外清理安装清单登记的二进制和配置文件，保留证书、数据和日志。
 
 ## 验证
 

@@ -35,6 +35,11 @@ fn redirect(status: u16, to: &str) -> Reply {
 
 async fn upstream(mut r: Request<Incoming>, cdn: SocketAddr) -> Reply {
     match r.uri().path() {
+        "/system/peer" => body(format!(
+            "{} {}",
+            r.headers()["x-forwarded-for"].to_str().unwrap(),
+            r.headers()["x-real-ip"].to_str().unwrap()
+        )),
         "/system/headers" => body(format!(
             "{} {}",
             r.headers()["accept-encoding"].to_str().unwrap(),
@@ -67,6 +72,33 @@ async fn upstream(mut r: Request<Incoming>, cdn: SocketAddr) -> Reply {
             .body(Full::default())
             .unwrap(),
         "/items/text/playbackinfo" => body("processing"),
+        "/emby/Items/probe/PlaybackInfo" => {
+            let mode = r.uri().query().unwrap_or("");
+            let bytes = if mode.contains("message") {
+                b"  processing\n".to_vec()
+            } else {
+                format!(
+                    " \n\t{{\"MediaSources\":[{{\"DirectStreamUrl\":\"http://{cdn}/movie\"}}]}}"
+                )
+                .into_bytes()
+            };
+            let mut reply = Response::builder().header("etag", "original");
+            if !mode.contains("absent") {
+                reply = reply.header("content-type", "text/plain; charset=utf-8");
+            }
+            if mode.contains("gzip") {
+                let mut zip =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                zip.write_all(&bytes).unwrap();
+                reply
+                    .header("content-encoding", "gzip")
+                    .body(Full::new(zip.finish().unwrap().into()))
+                    .unwrap()
+            } else {
+                reply.body(Full::new(bytes.into())).unwrap()
+            }
+        }
+
         "/items/pending/playbackinfo" => Response::builder()
             .status(202)
             .header("content-type", "application/json")
@@ -260,6 +292,22 @@ impl Fixture {
         prefix: &str,
         insecure: bool,
     ) -> Result<Self> {
+        Self::listening(
+            upstream,
+            private,
+            prefix,
+            insecure,
+            TcpListener::bind("127.0.0.1:0").await?,
+        )
+        .await
+    }
+    async fn listening(
+        upstream: url::Url,
+        private: bool,
+        prefix: &str,
+        insecure: bool,
+        listener: TcpListener,
+    ) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let mut c: Config = toml::from_str(EXAMPLE)?;
@@ -287,7 +335,6 @@ impl Fixture {
         let c = Arc::new(c);
         let proxy = Arc::new(Proxy::new(c.clone())?);
         let accept = cert::acceptor(c).await?;
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let task = tokio::spawn(serve(listener, accept, proxy));
         let mut roots = rustls::RootCertStore::empty();
@@ -705,5 +752,61 @@ async fn insecure_tls_is_scoped_to_site_and_origin() -> Result<()> {
             "{p}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn playback_info_sniffs_objects_after_decoding() -> Result<()> {
+    let f = Fixture::new().await?;
+    for mode in ["plain", "gzip", "absent", "absent-gzip"] {
+        let response = f
+            .client
+            .get(format!("{}/emby/Items/probe/PlaybackInfo?{mode}", f.root))
+            .send()
+            .await?;
+        assert_eq!(response.status(), 200);
+        assert!(!response.headers().contains_key("content-encoding"));
+        assert!(!response.headers().contains_key("etag"));
+        let data: Value = response.json().await?;
+        let route = data["MediaSources"][0]["DirectStreamUrl"]
+            .as_str()
+            .context("缺少 DirectStreamUrl")?;
+        assert!(route.starts_with("/_ep/d/"));
+        assert_eq!(f.get(route).await?, "012345");
+    }
+    for mode in ["message", "absent-message", "gzip-message"] {
+        let response = f
+            .client
+            .get(format!("{}/emby/Items/probe/PlaybackInfo?{mode}", f.root))
+            .send()
+            .await?;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["etag"], "original");
+        if mode.starts_with("gzip") {
+            assert_eq!(response.headers()["content-encoding"], "gzip");
+            let mut expected = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+            expected.write_all(b"  processing\n")?;
+            assert_eq!(response.bytes().await?, expected.finish()?);
+        } else {
+            assert_eq!(response.bytes().await?, b"  processing\n"[..]);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ipv4_peer_on_dual_stack_listener() -> Result<()> {
+    let backend = mock(Some(mock(None).await?)).await?;
+    // 只绑定映射后的本机地址，使测试经过 IPv6 监听套接字但对外不可见。
+    let listener = TcpListener::bind("[::ffff:127.0.0.1]:0").await?;
+    let f = Fixture::listening(
+        format!("http://{backend}").parse()?,
+        true,
+        "",
+        false,
+        listener,
+    )
+    .await?;
+    assert_eq!(f.get("/system/peer").await?, "127.0.0.1 127.0.0.1");
     Ok(())
 }

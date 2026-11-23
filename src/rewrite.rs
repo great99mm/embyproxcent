@@ -24,32 +24,38 @@ pub struct Rewrite<'a> {
     pub learned: Vec<(String, Kind)>,
     pub variables: BTreeMap<String, String>,
 }
+// 探测前限量解压。借用明文缓冲区，保留上游原始字节供非 JSON 响应直接返回。
+pub fn decoded<'a>(
+    raw: &'a [u8],
+    encoding: &str,
+    limit: usize,
+) -> Result<std::borrow::Cow<'a, [u8]>> {
+    use std::{borrow::Cow, io::Read};
+    if encoding.eq_ignore_ascii_case("identity") {
+        return Ok(Cow::Borrowed(raw));
+    }
+    ensure!(
+        encoding.eq_ignore_ascii_case("gzip"),
+        "不支持的结构化压缩编码"
+    );
+    let mut clear = Vec::new();
+    flate2::read::MultiGzDecoder::new(raw)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut clear)?;
+    ensure!(clear.len() <= limit, "解压响应过大");
+    Ok(Cow::Owned(clear))
+}
 impl Rewrite<'_> {
     pub fn body(
         &mut self,
         base: &Url,
         h: &Headers,
-        mut buf: Vec<u8>,
-        encoding: &str,
+        buf: &[u8],
         format: Option<&str>,
         kind: Kind,
     ) -> Result<Vec<u8>> {
-        use std::io::Read;
         let limit = self.budget;
-        if encoding.eq_ignore_ascii_case("gzip") {
-            let mut clear = Vec::new();
-            flate2::read::MultiGzDecoder::new(&buf[..])
-                .take(limit as u64 + 1)
-                .read_to_end(&mut clear)?;
-            ensure!(clear.len() <= limit, "解压响应过大");
-            buf = clear;
-        } else {
-            ensure!(
-                encoding.eq_ignore_ascii_case("identity"),
-                "不支持的结构化压缩编码"
-            );
-        }
-        let text = std::str::from_utf8(&buf)?;
+        let text = std::str::from_utf8(buf)?;
         let data = match format {
             Some("hls") => hls(self, base, text, h)?.into_bytes(),
             Some("dash") => crate::dash::rewrite(self, base, text, h)?.into_bytes(),
@@ -67,7 +73,7 @@ impl Rewrite<'_> {
                 let mut quoted = false;
                 let mut escaped = false;
                 let mut tokens = 0usize;
-                for &b in &buf {
+                for &b in buf {
                     if escaped {
                         escaped = false;
                         continue;
@@ -80,7 +86,7 @@ impl Rewrite<'_> {
                     }
                 }
                 ensure!(tokens <= 250_000, "PlaybackInfo 节点过多");
-                let mut value = serde_json::from_slice(&buf)?;
+                let mut value = serde_json::from_slice(buf)?;
                 self.json(base, &mut value, h)?;
                 serde_json::to_vec(&value)?
             }
