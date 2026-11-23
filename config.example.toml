@@ -1,0 +1,38 @@
+# 相对路径以本配置文件所在目录为基准。
+[server]
+listen = "0.0.0.0:2083"
+data_dir = "data"
+allow_private_targets = false
+# 可选 capability_key 为标准 Base64 编码的 32 字节密钥。
+structured_limit_mb = 8
+parse_concurrency = 8
+
+[tls]
+mode = "cloudflare"
+domains = ["media.example.com"]
+# Cloudflare Token 需要对应区域的 Zone Read 和 DNS Edit 权限。
+# 可通过 CF_API_TOKEN 或 CLOUDFLARE_API_TOKEN 环境变量提供，也可取消下一行注释。
+# api_token = "..."
+# email = "admin@example.com"
+renew_before_days = 30
+# 测试签发时可切换至 staging CA。
+# directory_url = "https://acme-staging-v02.api.letsencrypt.org/directory"
+# 手工模式设置 mode = "manual" 并指定以下路径。
+# fullchain = "fullchain.pem"
+# privkey = "privkey.pem"
+
+[log]
+dir = "logs"
+# 可选 error、warn、info、debug、trace。
+level = "info"
+max_total_mb = 50
+max_backups = 4
+
+[[sites]]
+upstream = "http://127.0.0.1:8096"
+# 自签 HTTPS 上游可设为 true，仅作用于本站显式配置的源站。
+insecure_tls = false
+# 单站点默认接收所有请求。可添加多个 [[sites]] 并设置精确域名或路径前缀。
+# host = "media.example.com"
+# path_prefix = "/cinema"
+
