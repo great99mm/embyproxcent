@@ -17,14 +17,21 @@ const visible = (s: Settings) => ({
   ...s,
   cf_api_token: '',
   cf_api_token_configured: !!s.cf_api_token,
+  github_sync_token: '',
+  github_sync_token_configured: !!s.github_sync_token,
 });
 async function updates(env: Env, patch: Partial<Settings>) {
   const entries = Object.entries(patch);
   return Promise.all(
     entries.map(async ([k, v]) => {
       // 表单回显留空代表保留已有凭证。停用校准可清空账号或关闭开关。
-      if (k === 'cf_api_token' && !v) return null;
-      const stored = k === 'cf_api_token' ? await wrap(env.MASTER_KEY, 'graphql', String(v)) : v;
+      if ((k === 'cf_api_token' || k === 'github_sync_token') && !v) return null;
+      const stored =
+        k === 'cf_api_token'
+          ? await wrap(env.MASTER_KEY, 'graphql', String(v))
+          : k === 'github_sync_token'
+            ? await wrap(env.MASTER_KEY, 'github-sync', String(v))
+            : v;
       return stmt(
         env.DB,
         'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',

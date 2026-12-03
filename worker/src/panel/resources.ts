@@ -19,6 +19,7 @@ import {
   encode,
   identifier,
   publicItem,
+  settings,
   snapshot,
   type Table,
 } from '../shared/config';
@@ -50,6 +51,8 @@ async function provisioning(env: Env, row: Row, req: Request) {
     row.prev_secret_enc && Number(row.secret_grace_until) > now()
       ? await unwrap(env.MASTER_KEY, String(row.id), String(row.prev_secret_enc))
       : '';
+  const cfg = await settings(env.DB);
+  const upstreamRepo = cfg.upstream_repo || 'great99mm/embyproxcent';
   const url = new URL(String(row.endpoint_url));
   const config_toml = `[server]
 mode = "managed"
@@ -60,6 +63,8 @@ allow_private_targets = false
 [tls]
 mode = "cloudflare"
 domains = [${JSON.stringify(url.hostname)}]
+# 如未设置环境变量 CF_API_TOKEN，请在此填入拥有 DNS 编辑权限的 Token
+# api_token = ""
 
 [control]
 node_id = ${JSON.stringify(row.id)}
@@ -68,9 +73,10 @@ secret = "${raw}"
 ${previous ? 'prev_secret = "' + previous + '"\n' : ''}heartbeat_interval_secs = 30
 idle_heartbeat_secs = 60
 `;
-  // 在持有托管二进制及 CF_API_TOKEN 的节点上执行；使用 UTF-8 安全编码防止非 ASCII 触发异常。
+  // 自动识别 CPU 架构并从仓库 Release 拉取对应静态二进制，再写入配置并注册系统服务。
   const encoded = base64(new TextEncoder().encode(config_toml));
-  const install_cmd = `(umask 077 && mkdir -p /etc/emby-proxy && echo '${encoded}' | base64 -d > /etc/emby-proxy/config.toml && ./emby-proxy service install -c /etc/emby-proxy/config.toml --start)`;
+  const baseUrl = `https://github.com/${upstreamRepo}/releases/download/node-latest`;
+  const install_cmd = `(set -e; umask 077; ARCH=$(uname -m); case "$ARCH" in x86_64|amd64) ARCH=x86_64;; aarch64|arm64) ARCH=aarch64;; *) echo "不支持的架构: $ARCH" >&2; exit 1;; esac; BIN=/tmp/emby-proxy-install; curl -fsSL "${baseUrl}/emby-proxy-linux-\${ARCH}" -o "$BIN" && chmod +x "$BIN" && mkdir -p /etc/emby-proxy && echo '${encoded}' | base64 -d > /etc/emby-proxy/config.toml && "$BIN" service install -c /etc/emby-proxy/config.toml --start && rm -f "$BIN")`;
   return {config_toml, install_cmd};
 }
 async function nodeAction(req: Request, env: Env, row: Row, action: string) {

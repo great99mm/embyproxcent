@@ -1,0 +1,82 @@
+name: 同步上游更新（面板与主控）
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_repo:
+        description: 上游 GitHub 仓库（owner/repo）
+        required: false
+        default: great99mm/embyproxcent
+      branch:
+        description: 上游分支名
+        required: false
+        default: main
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出当前部署仓库
+        uses: actions/checkout@v4
+
+      - name: 拉取上游最新代码并保留本地 wrangler.toml
+        env:
+          UPSTREAM_REPO: ${{ inputs.upstream_repo || 'great99mm/embyproxcent' }}
+          UPSTREAM_BRANCH: ${{ inputs.branch || 'main' }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REPOSITORY}" = "${UPSTREAM_REPO}" ]; then
+            echo "当前即为上游主仓库，无需自我同步。"
+            exit 0
+          fi
+
+          rm -rf /tmp/upstream
+          git clone --depth 1 --branch "${UPSTREAM_BRANCH}" "https://github.com/${UPSTREAM_REPO}.git" /tmp/upstream
+
+          UPSTREAM_SHA=$(git -C /tmp/upstream rev-parse HEAD)
+          UPSTREAM_SHORT=$(git -C /tmp/upstream rev-parse --short HEAD)
+          UPSTREAM_MSG=$(git -C /tmp/upstream log -1 --pretty=%s)
+          UPSTREAM_DATE=$(git -C /tmp/upstream log -1 --pretty=%cI)
+          SYNCED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          # 同步业务代码目录，绝不覆盖根目录 wrangler.toml（保留真实 D1 database_id 与自定义路由）
+          for dir in web worker src tests; do
+            if [ -d "/tmp/upstream/${dir}" ]; then
+              rsync -a --delete --exclude='node_modules' --exclude='dist' --exclude='.wrangler' \
+                "/tmp/upstream/${dir}/" "./${dir}/"
+            fi
+          done
+
+          for file in package.json Cargo.toml Cargo.lock README.md config.example.toml .dev.vars.example .gitignore; do
+            if [ -f "/tmp/upstream/${file}" ]; then
+              cp "/tmp/upstream/${file}" "./${file}"
+            fi
+          done
+
+          # 写入本次同步的上游版本元数据，供管理面板对比检查更新
+          UPSTREAM_SHA="$UPSTREAM_SHA" UPSTREAM_SHORT="$UPSTREAM_SHORT" UPSTREAM_MSG="$UPSTREAM_MSG" UPSTREAM_DATE="$UPSTREAM_DATE" SYNCED_AT="$SYNCED_AT" node -e '
+            const fs = require("fs");
+            const data = {
+              upstream_repo: process.env.UPSTREAM_REPO,
+              upstream_sha: process.env.UPSTREAM_SHA,
+              upstream_short_sha: process.env.UPSTREAM_SHORT,
+              upstream_message: process.env.UPSTREAM_MSG,
+              upstream_date: process.env.UPSTREAM_DATE,
+              synced_at: process.env.SYNCED_AT,
+            };
+            fs.writeFileSync("worker/src/shared/upstream-version.json", JSON.stringify(data, null, 2) + "\n");
+          '
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "当前已是最新版本 (${UPSTREAM_SHORT})，无需更新。"
+            exit 0
+          fi
+
+          git commit -m "chore: 同步上游最新版本 (${UPSTREAM_SHORT})"
+          git push origin HEAD:main

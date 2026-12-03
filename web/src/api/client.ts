@@ -27,6 +27,8 @@ import type {
   SiteFormPayload,
   SiteItem,
   SiteTestResult,
+  SystemUpdateStatusResponse,
+  SystemUpgradeResponse,
   TimeRange,
   UpdatePasswordPayload,
 } from '../types/api';
@@ -327,6 +329,18 @@ export const api = {
       return request<BackupImportResponse>('/backup/import', {
         method: 'POST',
         body: JSON.stringify(payload),
+      });
+    },
+  },
+
+  system: {
+    updateStatus(): Promise<SystemUpdateStatusResponse> {
+      return request<SystemUpdateStatusResponse>('/system/update-status');
+    },
+    upgrade(targets?: ('panel' | 'gateway')[]): Promise<SystemUpgradeResponse> {
+      return request<SystemUpgradeResponse>('/system/upgrade', {
+        method: 'POST',
+        body: JSON.stringify(targets ? { targets } : {}),
       });
     },
   },

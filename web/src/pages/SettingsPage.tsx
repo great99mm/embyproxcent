@@ -1,7 +1,9 @@
 import {
+  ArrowUpCircle,
   Cloud,
   DatabaseBackup,
   Download,
+  ExternalLink,
   Key,
   Lock,
   Plus,
@@ -31,7 +33,13 @@ import {
   Textarea,
 } from '../components/ui';
 import { useToast } from '../contexts/ToastContext';
-import type { ApiKeyItem, GlobalSettings, IpBindingMode, UserRole } from '../types/api';
+import type {
+  ApiKeyItem,
+  GlobalSettings,
+  IpBindingMode,
+  SystemUpdateStatusResponse,
+  UserRole,
+} from '../types/api';
 import {
   BYTES_PER_GB,
   bytesToGb,
@@ -40,7 +48,7 @@ import {
   parseTextList,
 } from '../utils/format';
 
-type SettingsTab = 'security_policy' | 'worker_quota' | 'panel_auth' | 'backup';
+type SettingsTab = 'security_policy' | 'worker_quota' | 'upgrade' | 'panel_auth' | 'backup';
 
 interface SettingsDraft {
   default_ip_binding: IpBindingMode;
@@ -58,7 +66,14 @@ interface SettingsDraft {
   cf_zone_id: string;
   cf_api_token: string;
   cf_api_token_configured: boolean;
+  upstream_repo: string;
+  deploy_panel_repo: string;
+  deploy_gateway_repo: string;
+  github_sync_token: string;
+  github_sync_token_configured: boolean;
 }
+
+const DEFAULT_CACHE_TTL_SEC = 2592000;
 
 const DEFAULT_SETTINGS_DRAFT: SettingsDraft = {
   default_ip_binding: 'subnet',
@@ -68,14 +83,19 @@ const DEFAULT_SETTINGS_DRAFT: SettingsDraft = {
   blocked_countries: '',
   blocked_user_agents: 'aria2\nwget\ncurl\nIDM',
   worker_daily_req_limit: 80000,
-  worker_monthly_gb_limit: 500,
-  default_cache_ttl_sec: 86400,
+  worker_monthly_gb_limit: 0,
+  default_cache_ttl_sec: DEFAULT_CACHE_TTL_SEC,
   log_retention_days: 14,
   cf_graphql_enabled: false,
   cf_account_id: '',
   cf_zone_id: '',
   cf_api_token: '',
   cf_api_token_configured: false,
+  upstream_repo: 'great99mm/embyproxcent',
+  deploy_panel_repo: '',
+  deploy_gateway_repo: '',
+  github_sync_token: '',
+  github_sync_token_configured: false,
 };
 
 function settingsToDraft(settings: GlobalSettings): SettingsDraft {
@@ -87,14 +107,21 @@ function settingsToDraft(settings: GlobalSettings): SettingsDraft {
     blocked_countries: (settings.blocked_countries ?? []).join(', '),
     blocked_user_agents: (settings.blocked_user_agents ?? []).join('\n'),
     worker_daily_req_limit: Number(settings.worker_daily_req_limit ?? 80000),
-    worker_monthly_gb_limit: bytesToGb(settings.worker_monthly_bytes_limit) || 500,
-    default_cache_ttl_sec: Number(settings.default_cache_ttl_sec ?? 86400),
+    worker_monthly_gb_limit: bytesToGb(settings.worker_monthly_bytes_limit),
+    default_cache_ttl_sec: Number(settings.default_cache_ttl_sec) || DEFAULT_CACHE_TTL_SEC,
     log_retention_days: Number(settings.log_retention_days ?? 14),
     cf_graphql_enabled: Boolean(settings.cf_graphql_enabled),
     cf_account_id: settings.cf_account_id ?? '',
     cf_zone_id: settings.cf_zone_id ?? '',
     cf_api_token: '',
     cf_api_token_configured: Boolean(settings.cf_api_token_configured || settings.cf_api_token),
+    upstream_repo: settings.upstream_repo || 'great99mm/embyproxcent',
+    deploy_panel_repo: settings.deploy_panel_repo ?? '',
+    deploy_gateway_repo: settings.deploy_gateway_repo ?? '',
+    github_sync_token: '',
+    github_sync_token_configured: Boolean(
+      settings.github_sync_token_configured || settings.github_sync_token
+    ),
   };
 }
 
@@ -130,6 +157,11 @@ export function SettingsPage() {
   const [importConfirmOpen, setImportConfirmOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 在线检查更新与一键升级
+  const [updateStatus, setUpdateStatus] = useState<SystemUpdateStatusResponse | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [upgradingTarget, setUpgradingTarget] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setError(null);
@@ -169,14 +201,23 @@ export function SettingsPage() {
           0,
           Math.round((Number(draft.worker_monthly_gb_limit) || 0) * BYTES_PER_GB)
         ),
-        default_cache_ttl_sec: Math.max(60, Math.round(Number(draft.default_cache_ttl_sec) || 86400)),
+        default_cache_ttl_sec: Math.max(
+          60,
+          Math.round(Number(draft.default_cache_ttl_sec) || DEFAULT_CACHE_TTL_SEC)
+        ),
         log_retention_days: Math.max(1, Math.min(90, Math.round(Number(draft.log_retention_days) || 14))),
         cf_graphql_enabled: draft.cf_graphql_enabled,
         cf_account_id: draft.cf_account_id.trim(),
         cf_zone_id: draft.cf_zone_id.trim(),
+        upstream_repo: draft.upstream_repo.trim() || 'great99mm/embyproxcent',
+        deploy_panel_repo: draft.deploy_panel_repo.trim(),
+        deploy_gateway_repo: draft.deploy_gateway_repo.trim(),
       };
       if (draft.cf_api_token.trim()) {
         payload.cf_api_token = draft.cf_api_token.trim();
+      }
+      if (draft.github_sync_token.trim()) {
+        payload.github_sync_token = draft.github_sync_token.trim();
       }
       const res = await api.settings.update(payload);
       if (res.settings) {
@@ -326,9 +367,63 @@ export function SettingsPage() {
     }
   };
 
+  const handleCheckUpdate = useCallback(async (silent = false) => {
+    setCheckingUpdate(true);
+    try {
+      const res = await api.system.updateStatus();
+      setUpdateStatus(res);
+      if (!silent) {
+        if (res.check_error) {
+          toast.error(res.check_error);
+        } else if (res.has_update && res.latest) {
+          toast.info(`发现新版本 ${res.latest.short_sha}：${res.latest.message}`);
+        } else {
+          toast.success('当前已是最新版本');
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        toast.error(err instanceof Error ? err.message : '检查更新失败');
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (tab === 'upgrade' && !updateStatus && !checkingUpdate) {
+      void handleCheckUpdate(true);
+    }
+  }, [tab, updateStatus, checkingUpdate, handleCheckUpdate]);
+
+  const handleTriggerUpgrade = async (targets?: ('panel' | 'gateway')[]) => {
+    const key = targets ? targets.join('+') : 'all';
+    setUpgradingTarget(key);
+    try {
+      const res = await api.system.upgrade(targets);
+      const okCount = res.results.filter((r) => r.dispatched).length;
+      const failed = res.results.filter((r) => !r.dispatched);
+      if (okCount > 0 && failed.length === 0) {
+        toast.success(`已触发 ${okCount} 个仓库同步升级，Cloudflare 将在 1 分钟内自动重新部署`);
+      } else if (okCount > 0) {
+        toast.info(
+          `部分触发成功（${okCount}/${res.results.length}），失败项：${failed.map((f) => f.error || f.target).join('；')}`
+        );
+      } else {
+        toast.error(failed.map((f) => f.error || '触发升级失败').join('；'));
+      }
+      await handleCheckUpdate(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '触发在线升级失败');
+    } finally {
+      setUpgradingTarget(null);
+    }
+  };
+
   const tabs: { id: SettingsTab; label: string; icon: typeof Shield }[] = [
     { id: 'security_policy', label: '防盗链与访问控制', icon: Shield },
     { id: 'worker_quota', label: '配额与缓存校准', icon: Cloud },
+    { id: 'upgrade', label: '在线升级与同步', icon: ArrowUpCircle },
     { id: 'panel_auth', label: '密码与 API Key', icon: Lock },
     { id: 'backup', label: '备份与恢复', icon: DatabaseBackup },
   ];
@@ -502,17 +597,17 @@ export function SettingsPage() {
                   </Field>
                   <Field
                     label="Worker 月兜底流量上限（GB）"
-                    hint="全节点耗尽切入 Workers 零拷贝兜底后的单月总流量上限"
+                    hint="0 表示不限制（默认不限）；填写大于 0 的数值后，全节点耗尽切入 Workers 兜底达上限即熔断"
                   >
                     <Input
                       type="number"
                       min={0}
-                      step={10}
+                      step={50}
                       value={draft.worker_monthly_gb_limit}
                       onChange={(e) =>
                         setDraft({
                           ...draft,
-                          worker_monthly_gb_limit: Number(e.target.value) || 0,
+                          worker_monthly_gb_limit: Math.max(0, Number(e.target.value) || 0),
                         })
                       }
                     />
@@ -522,17 +617,17 @@ export function SettingsPage() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <Field
                     label="全局默认图片边缘缓存 TTL（秒）"
-                    hint="未带 tag 参数的图片默认边缘缓存时长"
+                    hint="默认 2592000 秒（30 天）；单站点未单独设置时生效，适合 Emby 海报与剧照长期边缘加速"
                   >
                     <Input
                       type="number"
                       min={60}
-                      step={300}
+                      step={3600}
                       value={draft.default_cache_ttl_sec}
                       onChange={(e) =>
                         setDraft({
                           ...draft,
-                          default_cache_ttl_sec: Number(e.target.value) || 86400,
+                          default_cache_ttl_sec: Number(e.target.value) || DEFAULT_CACHE_TTL_SEC,
                         })
                       }
                     />
@@ -612,6 +707,261 @@ export function SettingsPage() {
                 </div>
               </Card>
             </form>
+          )}
+
+          {/* 在线升级与手动同步 */}
+          {tab === 'upgrade' && (
+            <div className="space-y-6">
+              <Card className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-ink">版本检测与在线升级</h2>
+                    <p className="mt-0.5 text-xs text-ink-muted">
+                      自动对比上游仓库最新提交；触发同步时严格保留各自仓库的 wrangler.toml，不会覆盖真实 D1 数据库配置
+                    </p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={checkingUpdate}
+                    onClick={() => void handleCheckUpdate(false)}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    检查更新
+                  </Button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="rounded-2xl border border-line bg-subtle/45 p-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-ink-secondary">当前运行版本</span>
+                      <Badge tone="muted">
+                        {updateStatus?.current.upstream_short_sha || '初始构建'}
+                      </Badge>
+                    </div>
+                    <p className="mt-2 truncate text-sm font-medium text-ink">
+                      {updateStatus?.current.upstream_message || '尚未执行过在线同步'}
+                    </p>
+                    <p className="mt-1 text-xs text-ink-muted">
+                      同步时间：
+                      {updateStatus?.current.synced_at
+                        ? formatDateTime(updateStatus.current.synced_at)
+                        : '首次部署'}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-line bg-subtle/45 p-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-ink-secondary">上游最新版本</span>
+                      {updateStatus?.latest ? (
+                        <Badge tone={updateStatus.has_update ? 'warn' : 'ok'} dot>
+                          {updateStatus.has_update
+                            ? `可升级 · ${updateStatus.latest.short_sha}`
+                            : `已最新 · ${updateStatus.latest.short_sha}`}
+                        </Badge>
+                      ) : (
+                        <Badge tone="muted">待检测</Badge>
+                      )}
+                    </div>
+                    <p className="mt-2 truncate text-sm font-medium text-ink">
+                      {updateStatus?.latest?.message ||
+                        updateStatus?.check_error ||
+                        '点击右上角“检查更新”获取上游最新状态'}
+                    </p>
+                    <div className="mt-1 flex items-center justify-between text-xs text-ink-muted">
+                      <span>
+                        更新时间：
+                        {updateStatus?.latest?.committed_at
+                          ? formatRelativeTime(updateStatus.latest.committed_at)
+                          : '暂无'}
+                      </span>
+                      {updateStatus?.latest?.html_url && (
+                        <a
+                          href={updateStatus.latest.html_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-accent hover:underline"
+                        >
+                          查看变更
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 快捷升级动作区 */}
+                <div className="flex flex-wrap items-center gap-2.5 border-t border-line pt-4">
+                  <Button
+                    variant="primary"
+                    loading={upgradingTarget === 'all'}
+                    disabled={
+                      !draft.github_sync_token_configured ||
+                      (!draft.deploy_panel_repo.trim() && !draft.deploy_gateway_repo.trim())
+                    }
+                    onClick={() => void handleTriggerUpgrade()}
+                  >
+                    <ArrowUpCircle className="h-4 w-4" />
+                    一键在线升级（面板 + 网关）
+                  </Button>
+                  {draft.deploy_panel_repo.trim() && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={upgradingTarget === 'panel'}
+                      disabled={!draft.github_sync_token_configured}
+                      onClick={() => void handleTriggerUpgrade(['panel'])}
+                    >
+                      仅升级面板
+                    </Button>
+                  )}
+                  {draft.deploy_gateway_repo.trim() && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={upgradingTarget === 'gateway'}
+                      disabled={!draft.github_sync_token_configured}
+                      onClick={() => void handleTriggerUpgrade(['gateway'])}
+                    >
+                      仅升级网关
+                    </Button>
+                  )}
+                  {updateStatus?.repos.panel_actions_url && (
+                    <a
+                      href={updateStatus.repos.panel_actions_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
+                    >
+                      免 Token 去 GitHub 手动同步面板
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                  {updateStatus?.repos.gateway_actions_url && (
+                    <a
+                      href={updateStatus.repos.gateway_actions_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
+                    >
+                      免 Token 去 GitHub 手动同步网关
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
+
+                {(updateStatus?.runs.panel || updateStatus?.runs.gateway) && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {[
+                      { label: '面板最近一次同步任务', run: updateStatus?.runs.panel },
+                      { label: '网关最近一次同步任务', run: updateStatus?.runs.gateway },
+                    ].map(
+                      ({ label, run }) =>
+                        run && (
+                          <div
+                            key={label}
+                            className="flex items-center justify-between rounded-xl border border-line bg-subtle/35 px-3.5 py-2.5 text-xs"
+                          >
+                            <div>
+                              <div className="font-medium text-ink">{label}</div>
+                              <div className="mt-0.5 text-ink-muted">
+                                {formatRelativeTime(run.updated_at || run.created_at)}
+                              </div>
+                            </div>
+                            <a
+                              href={run.html_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-accent hover:underline"
+                            >
+                              <Badge
+                                tone={
+                                  run.conclusion === 'success'
+                                    ? 'ok'
+                                    : run.conclusion === 'failure'
+                                      ? 'danger'
+                                      : 'accent'
+                                }
+                              >
+                                {run.conclusion || run.status}
+                              </Badge>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </div>
+                        )
+                    )}
+                  </div>
+                )}
+              </Card>
+
+              <form onSubmit={(e) => void handleSaveSettings(e)}>
+                <Card className="space-y-5">
+                  <div>
+                    <h2 className="text-base font-semibold text-ink">同步仓库与鉴权配置</h2>
+                    <p className="mt-0.5 text-xs text-ink-muted">
+                      填写一键部署时生成的面板/网关 GitHub 仓库即可在上方跳转手动同步；若再填入仅含 Actions: Write 权限的 GitHub Token，即可直接在面板内一键升级
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                    <Field label="上游主仓库" hint="默认 great99mm/embyproxcent，同时作为推流机下载源">
+                      <Input
+                        placeholder="great99mm/embyproxcent"
+                        value={draft.upstream_repo}
+                        onChange={(e) => setDraft({ ...draft, upstream_repo: e.target.value })}
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                    <Field label="你的面板部署仓库" hint="例如 great99mm/emby-panel">
+                      <Input
+                        placeholder="owner/emby-panel"
+                        value={draft.deploy_panel_repo}
+                        onChange={(e) => setDraft({ ...draft, deploy_panel_repo: e.target.value })}
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                    <Field label="你的网关部署仓库" hint="例如 great99mm/emby-gateway">
+                      <Input
+                        placeholder="owner/emby-gateway"
+                        value={draft.deploy_gateway_repo}
+                        onChange={(e) =>
+                          setDraft({ ...draft, deploy_gateway_repo: e.target.value })
+                        }
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                  </div>
+
+                  <Field
+                    label="GitHub 同步 Token（Fine-grained PAT，可选）"
+                    hint={
+                      draft.github_sync_token_configured
+                        ? '已加密保存，留空表示保持原值不变；仅需授予上述部署仓库的 Actions: Read and write 权限'
+                        : '选填：配置后可直接在面板内点“一键在线升级”；不填也可点击上方链接去 GitHub 手动点 Run workflow'
+                    }
+                  >
+                    <Input
+                      type="password"
+                      placeholder={
+                        draft.github_sync_token_configured
+                          ? '••••••••••••（已配置）'
+                          : 'github_pat_...'
+                      }
+                      value={draft.github_sync_token}
+                      onChange={(e) => setDraft({ ...draft, github_sync_token: e.target.value })}
+                      className="font-mono text-xs"
+                    />
+                  </Field>
+
+                  <div className="flex justify-end border-t border-line pt-4">
+                    <Button type="submit" variant="primary" loading={savingSettings}>
+                      <Save className="h-4 w-4" />
+                      保存同步配置
+                    </Button>
+                  </div>
+                </Card>
+              </form>
+            </div>
           )}
 
           {/* 面板安全：密码修改与 API Key 管理 */}

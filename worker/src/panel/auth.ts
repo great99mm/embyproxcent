@@ -159,6 +159,7 @@ export async function authenticate(req: Request, env: Env, path: string) {
     path.startsWith('auth/') ||
     path.endsWith('/config') ||
     path.startsWith('backup/') ||
+    path.startsWith('system/') ||
     path === 'settings';
   check(
     role === 'admin' || (!sensitive && (method === 'GET' || path === 'routing-rules/simulate')),

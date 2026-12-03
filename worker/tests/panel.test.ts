@@ -242,4 +242,56 @@ it('推流机地址缺失协议头返回明确 400 而非 500，合法 HTTPS 地
   });
   expect(ok.item.endpoint_url).toBe('https://testt.covh.eu.org');
   expect(ok.raw_secret).toBeTruthy();
+  expect(ok.install_cmd).toContain(
+    'https://github.com/great99mm/embyproxcent/releases/download/node-latest/emby-proxy-linux-',
+  );
+  const cfg = await h.data('settings');
+  expect(cfg.settings.worker_monthly_bytes_limit).toBe(0);
+  expect(cfg.settings.default_cache_ttl_sec).toBe(2592000);
+});
+it('在线检查更新与触发 GitHub Actions 同步升级', async () => {
+  const h = setup();
+  await h.login();
+  await h.data('settings', 'PUT', {
+    upstream_repo: 'great99mm/embyproxcent',
+    deploy_panel_repo: 'great99mm/emby-panel',
+    deploy_gateway_repo: 'great99mm/emby-gateway',
+    github_sync_token: 'ghp_test_sync_token',
+  });
+  const saved = await h.data('settings');
+  expect(saved.settings.github_sync_token).toBe('');
+  expect(saved.settings.github_sync_token_configured).toBe(true);
+
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/commits/main')) {
+      return Response.json({
+        sha: '1234567890abcdef1234567890abcdef12345678',
+        html_url: 'https://github.com/great99mm/embyproxcent/commit/1234567',
+        commit: {message: 'feat: 新版本更新\n细节', committer: {date: '2026-12-04T00:00:00Z'}},
+      });
+    }
+    if (url.includes('/runs?per_page=1')) {
+      return Response.json({workflow_runs: [{status: 'completed', conclusion: 'success'}]});
+    }
+    if (url.endsWith('/dispatches') && init?.method === 'POST') {
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer ghp_test_sync_token');
+      return new Response(null, {status: 204});
+    }
+    return new Response(null, {status: 404});
+  });
+
+  try {
+    const status = await h.data('system/update-status');
+    expect(status.has_update).toBe(true);
+    expect(status.latest.short_sha).toBe('1234567');
+    expect(status.repos.token_configured).toBe(true);
+    expect(status.runs.panel.conclusion).toBe('success');
+
+    const upgraded = await h.data('system/upgrade', 'POST', {targets: ['panel', 'gateway']});
+    expect(upgraded.results).toHaveLength(2);
+    expect(upgraded.results.every((r: {dispatched: boolean}) => r.dispatched)).toBe(true);
+  } finally {
+    spy.mockRestore();
+  }
 });

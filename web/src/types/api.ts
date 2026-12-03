@@ -423,6 +423,63 @@ export interface GlobalSettings {
   cf_zone_id?: string;
   cf_api_token?: string;
   cf_api_token_configured?: boolean;
+  upstream_repo?: string;
+  deploy_panel_repo?: string;
+  deploy_gateway_repo?: string;
+  github_sync_token?: string;
+  github_sync_token_configured?: boolean;
+}
+
+export interface SystemWorkflowRun {
+  status: string;
+  conclusion: string | null;
+  html_url: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SystemUpdateStatusResponse {
+  current: {
+    upstream_repo: string;
+    upstream_sha: string;
+    upstream_short_sha: string;
+    upstream_message: string;
+    upstream_date: string;
+    synced_at: string;
+  };
+  latest: {
+    sha: string;
+    short_sha: string;
+    message: string;
+    committed_at: string;
+    html_url: string;
+  } | null;
+  check_error: string | null;
+  has_update: boolean;
+  repos: {
+    upstream_repo: string;
+    panel_repo: string;
+    gateway_repo: string;
+    panel_actions_url: string;
+    gateway_actions_url: string;
+    token_configured: boolean;
+  };
+  runs: {
+    panel: SystemWorkflowRun | null;
+    gateway: SystemWorkflowRun | null;
+  };
+}
+
+export interface SystemUpgradeTargetResult {
+  target: 'panel' | 'gateway';
+  repo: string;
+  dispatched: boolean;
+  actions_url: string;
+  error?: string;
+}
+
+export interface SystemUpgradeResponse {
+  results: SystemUpgradeTargetResult[];
 }
 
 export interface BackupExportPayload {

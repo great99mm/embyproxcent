@@ -192,7 +192,9 @@ export function DashboardPage() {
                 <span>日请求占用 {workerReqPct.toFixed(1)}%</span>
                 <span className="tabular-nums">
                   月兜底 {formatBytes(overview?.worker_monthly_bytes)} /{' '}
-                  {formatBytes(overview?.worker_monthly_bytes_limit)}
+                  {overview?.worker_monthly_bytes_limit
+                    ? formatBytes(overview.worker_monthly_bytes_limit)
+                    : '不限'}
                 </span>
               </div>
             </Card>

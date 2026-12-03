@@ -102,6 +102,10 @@ export const ruleSchema = z.object({
   strategy: z.enum(['priority', 'weighted', 'remaining_quota', 'lowest_rtt']).default('priority'),
   enabled: flag.default(true),
 });
+const repoSlug = z
+  .string()
+  .trim()
+  .regex(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?$/, '仓库格式应为 owner/repo');
 export const settingsSchema = z.object({
   worker_daily_req_limit: count.default(80000),
   worker_monthly_bytes_limit: count.default(0),
@@ -111,7 +115,8 @@ export const settingsSchema = z.object({
   ip_blacklist: networks.default([]),
   blocked_countries: list.default([]),
   blocked_user_agents: list.default(['aria2', 'wget', 'curl', 'IDM']),
-  default_cache_ttl_sec: count.default(0),
+  // 默认 30 天（2592000 秒），适合 Emby 海报/剧照长期边缘缓存加速
+  default_cache_ttl_sec: count.default(2592000),
   cf_graphql_enabled: flag.default(true),
   cf_zone_id: z.string().default(''),
   token_ttl_sec: positive.max(86400).default(14400),
@@ -123,6 +128,10 @@ export const settingsSchema = z.object({
     .string()
     .regex(/^([a-fA-F0-9]{32})?$/)
     .default(''),
+  upstream_repo: repoSlug.default('great99mm/embyproxcent'),
+  deploy_panel_repo: repoSlug.default(''),
+  deploy_gateway_repo: repoSlug.default(''),
+  github_sync_token: z.string().max(1024).default(''),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export type Site = z.infer<typeof siteSchema> & {id: string; cache_version: number};
