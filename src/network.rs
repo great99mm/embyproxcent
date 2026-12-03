@@ -118,6 +118,11 @@ impl Network {
                 &self.trusted
             });
         }
+        self.dynamic_client(url, ingress)
+    }
+    /// 托管令牌中的首跳也属于动态目标，禁止享受显式配置源站的内网豁免。
+    pub fn dynamic_client(&self, url: &Url, ingress: &str) -> Result<&Client> {
+        http_url(url)?;
         let host = url.host_str().unwrap();
         ensure!(
             !matches_name(ingress, host) && !self.names.iter().any(|name| matches_name(name, host)),

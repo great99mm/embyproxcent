@@ -1,0 +1,14 @@
+{
+  "node_secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "node_id": "n1",
+  "cap_key_hex": "83b68279ac4d336c95eefa0c0233ceb0492e5254608a52e1e92d4bec2a83934d",
+  "ctrl_key_hex": "2c1f4d9e22ceb6713185f7765c181e8ac10b7f46a94397d76b1dfbfba48bac6f",
+  "nonce_hex": "000102030405060708090a0b",
+  "plaintext": "{\"v\":2,\"nid\":\"n1\",\"sid\":\"s\",\"url\":\"https://x.test/a\",\"kind\":\"Media\",\"depth\":0,\"iat\":1700000000,\"exp\":4102444800,\"ip\":\"\",\"ua\":\"\",\"psid\":\"p\",\"uid\":\"u\",\"headers\":{},\"slots\":[],\"vars\":{},\"ref_hosts\":[]}",
+  "token": "AAECAwQFBgcICQoLXaY1ZBby86cWb7sbeJR_hLs3ynunyVOtikDf3Z1S8LZf4l615JNAPu72J0VkQjZV8dKJuZV_awqBDPb6GTRqKGSoYjOgQwvyOwnasE0Do2PC6D9RXMWN9C7_uyM3KAGvdYhl-B6yDVDTuZqeuCVeAA5dWpvsHwfdn9zF3IRjF46afSoBbylrzQirb0MiAj9z37TE7zu8lzqG7LqOE621quDHJ54HHFVNDN-m9my3tDYf_Vn5RqOXI14ppd7WOrgTdnqj3-HWl_W2taCEmAIkbo83fCJpVw",
+  "body": "{\"report_seq\":1,\"uptime_sec\":0,\"version\":\"0.1.0\",\"active_conns\":0,\"delta_egress_bytes\":0,\"delta_ingress_bytes\":0,\"delta_requests\":0,\"delta_errors_5xx\":0,\"by_site\":[],\"active_sessions\":[]}",
+  "ts": 1700000000,
+  "nonce": "000102030405060708090a0b0c0d0e0f",
+  "body_sha256": "85ffaff6b16eac7ec39bb5e83ec1621ac7fd21fbd19b65044d3dd9770bf0b2bb",
+  "sig": "65be2ed487dcfb316f58a630c7afed3c50461f922676ffec4d0b44e797460db0"
+}

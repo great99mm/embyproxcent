@@ -1,8 +1,9 @@
 use crate::{
-    cap::{self, Codec, Headers, Kind},
+    cap::{self, Codec, DispatchClaimV2, Headers, Kind},
     config::{Config, Site},
+    control::{Meter, Node, Reporter},
     network::{Network, matches_name},
-    rewrite::{self, Rewrite},
+    rewrite::{self, Issuer, Rewrite},
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -44,11 +45,69 @@ fn error(code: StatusCode, msg: &'static str) -> Response<Output> {
     *r.status_mut() = code;
     r
 }
+/// 只计入 Hyper 实际拉取的数据帧。守卫与响应体同寿命，HEAD 和取消均不依赖 Content-Length。
+struct CountingBody {
+    inner: Output,
+    truncated: bool,
+    meter: Arc<Meter>,
+}
+impl Body for CountingBody {
+    type Data = Bytes;
+    type Error = io::Error;
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        use std::task::Poll;
+        if self.truncated {
+            return Poll::Ready(Some(Err(io::Error::other("本地流量额度耗尽"))));
+        }
+        let frame = std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_frame(cx));
+        let Some(Ok(frame)) = frame else {
+            return Poll::Ready(frame);
+        };
+        let frame = frame.map_data(|data| {
+            let allowed = self.meter.egress(data.len());
+            self.truncated = allowed < data.len();
+            data.slice(..allowed)
+        });
+        Poll::Ready(Some(Ok(frame)))
+    }
+    fn is_end_stream(&self) -> bool {
+        !self.truncated && self.inner.is_end_stream()
+    }
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+enum Mode {
+    Standalone(Box<Codec>),
+    Managed(Arc<Node>, Mutex<Option<Box<Reporter>>>),
+}
+enum Route {
+    Site(usize),
+    Dispatch(Box<DispatchClaimV2>),
+}
+/// 请求完成鉴权后才能进入共用的重定向、结构化解析与流式转发流程。
+struct Forward {
+    route: Route,
+    url: url::Url,
+    path: String,
+    headers: HeaderMap,
+    claim_headers: Headers,
+    variables: std::collections::BTreeMap<String, String>,
+    depth: u8,
+    kind: Kind,
+    info: bool,
+    follow: bool,
+    capability: bool,
+    websocket: bool,
+}
 type LearnedPaths = HashMap<(usize, String), (Instant, Kind)>;
 pub struct Proxy {
     config: Arc<Config>,
     network: Network,
-    codec: Codec,
+    mode: Mode,
     parse: Arc<Semaphore>,
     learned: Mutex<LearnedPaths>,
 }
@@ -192,7 +251,15 @@ impl Proxy {
     pub fn new(config: Arc<Config>) -> Result<Self> {
         Ok(Self {
             network: Network::new(&config)?,
-            codec: Codec::load(&config.server)?,
+            mode: if config.server.mode == "managed" {
+                let (node, reporter) = Reporter::new(
+                    config.control.as_ref().context("缺少 [control]")?,
+                    &config.server.data_dir,
+                )?;
+                Mode::Managed(node, Mutex::new(Some(Box::new(reporter))))
+            } else {
+                Mode::Standalone(Box::new(Codec::load(&config.server)?))
+            },
             parse: Arc::new(Semaphore::new(config.server.parse_concurrency)),
             config,
             learned: Mutex::default(),
@@ -229,9 +296,13 @@ impl Proxy {
     }
     async fn handle(
         self: &Arc<Self>,
-        mut req: Request<Incoming>,
+        req: Request<Incoming>,
         peer: SocketAddr,
     ) -> Result<Response<Output>> {
+        let codec = match &self.mode {
+            Mode::Standalone(codec) => codec,
+            Mode::Managed(node, _) => return self.managed(req, peer, node).await,
+        };
         let authority = req
             .uri()
             .authority()
@@ -250,7 +321,7 @@ impl Proxy {
         let cap_path = ["/_ep/d/", "/emby/_ep/d/", "/jellyfin/_ep/d/"]
             .iter()
             .find_map(|p| path.strip_prefix(p));
-        let mut method = req.method().clone();
+        let method = req.method().clone();
         let mut h = req.headers().clone();
         if method == Method::CONNECT {
             return Ok(error(StatusCode::METHOD_NOT_ALLOWED, "不支持此方法"));
@@ -267,7 +338,6 @@ impl Proxy {
                 "升级或能力请求不能携带请求体",
             ));
         }
-        let downstream = websocket.then(|| hyper::upgrade::on(&mut req));
         clean(&mut h);
         for k in [
             "forwarded",
@@ -302,7 +372,7 @@ impl Proxy {
                 return Ok(error(StatusCode::METHOD_NOT_ALLOWED, "能力路由仅支持读取"));
             }
             let end = route.find('/').unwrap_or(route.len());
-            let Ok(c) = self.codec.open(&route[..end], &site.identity()) else {
+            let Ok(c) = codec.open(&route[..end], &site.identity()) else {
                 return Ok(error(StatusCode::FORBIDDEN, "能力令牌无效或已过期"));
             };
             url = c.expand(&route[end..])?;
@@ -323,6 +393,144 @@ impl Proxy {
             h.insert("x-forwarded-for", ip.clone());
             h.insert("x-real-ip", ip);
         }
+        let forward = Forward {
+            route: Route::Site(id),
+            url,
+            path: lower,
+            headers: h,
+            claim_headers,
+            variables,
+            depth,
+            kind,
+            info,
+            follow,
+            capability: cap_path.is_some(),
+            websocket,
+        };
+        self.forward(req, host, forward, None).await
+    }
+    async fn managed(
+        self: &Arc<Self>,
+        mut req: Request<Incoming>,
+        peer: SocketAddr,
+        node: &Arc<Node>,
+    ) -> Result<Response<Output>> {
+        let forbidden = || {
+            node.reject();
+            error(StatusCode::FORBIDDEN, "")
+        };
+        let Some(route) = ["/_ep/s/", "/emby/_ep/s/", "/jellyfin/_ep/s/"]
+            .iter()
+            .find_map(|prefix| req.uri().path().strip_prefix(prefix))
+        else {
+            return Ok(forbidden());
+        };
+        if !matches!(*req.method(), Method::GET | Method::HEAD)
+            || req.body().size_hint().lower() > 0
+        {
+            return Ok(forbidden());
+        }
+        let end = route.find('/').unwrap_or(route.len());
+        let Ok(parent) = node.codec.open(
+            &route[..end],
+            peer.ip(),
+            req.headers(),
+            node.revoked_before(),
+        ) else {
+            return Ok(forbidden());
+        };
+        let Ok(mut url) = parent.expand(&route[end..]) else {
+            return Ok(forbidden());
+        };
+        if parent.kind == Kind::Manifest
+            && rewrite::manifest(url.path()) != Some("dash")
+            && cap::directives(&mut url, req.uri().query().unwrap_or("")).is_err()
+        {
+            return Ok(forbidden());
+        }
+        // HTTP/2 和分块传输可能省略长度，仅在收到结束帧后才能确认请求体为空。
+        if !req.body().is_end_stream()
+            && !matches!(
+                timeout(
+                    Duration::from_secs(5),
+                    Limited::new(req.body_mut(), 0).collect()
+                )
+                .await,
+                Ok(Ok(_))
+            )
+        {
+            return Ok(forbidden());
+        }
+        let meter = node.begin(&parent.sid, &parent.psid);
+        let response = if node.blocked() {
+            error(StatusCode::SERVICE_UNAVAILABLE, "")
+        } else {
+            let authority = req
+                .uri()
+                .authority()
+                .cloned()
+                .or_else(|| header(req.headers(), "host")?.parse().ok())
+                .context("缺少 Host")?;
+            let forward = Forward {
+                path: url.path().to_ascii_lowercase(),
+                url,
+                headers: external(req.headers(), false),
+                claim_headers: parent.headers.clone(),
+                variables: parent.vars.clone(),
+                depth: parent.depth,
+                kind: parent.kind,
+                info: false,
+                follow: true,
+                capability: true,
+                websocket: false,
+                route: Route::Dispatch(Box::new(parent)),
+            };
+            self.forward(req, authority.host(), forward, Some(&meter))
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("托管回源失败: {e}");
+                    error(StatusCode::BAD_GATEWAY, "代理请求失败")
+                })
+        };
+        if response.status().is_server_error() {
+            meter.error();
+        }
+        Ok(response.map(|inner| {
+            CountingBody {
+                inner,
+                meter,
+                truncated: false,
+            }
+            .boxed_unsync()
+        }))
+    }
+    async fn forward(
+        self: &Arc<Self>,
+        mut req: Request<Incoming>,
+        host: &str,
+        forward: Forward,
+        meter: Option<&Arc<Meter>>,
+    ) -> Result<Response<Output>> {
+        let Forward {
+            route,
+            mut url,
+            path: lower,
+            headers: mut h,
+            claim_headers,
+            variables,
+            mut depth,
+            kind,
+            info,
+            follow,
+            capability,
+            websocket,
+        } = forward;
+        let site = match &route {
+            Route::Site(id) => Some(&self.config.sites[*id]),
+            Route::Dispatch(_) => None,
+        };
+        let mut method = req.method().clone();
+        let downstream = websocket.then(|| hyper::upgrade::on(&mut req));
         for (k, v) in &claim_headers {
             h.insert(HeaderName::from_bytes(k.as_bytes())?, v.parse()?);
         }
@@ -353,6 +561,7 @@ impl Proxy {
         }
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut seen = HashSet::new();
+        let mut claim_headers = claim_headers;
         let mut retried = false;
         let mut resp = loop {
             ensure!(
@@ -367,7 +576,10 @@ impl Proxy {
                     h.remove(k);
                 }
             }
-            let client = self.network.client(&url, site, host, websocket)?;
+            let client = match site {
+                Some(site) => self.network.client(&url, site, host, websocket)?,
+                None => self.network.dynamic_client(&url, host)?,
+            };
             let mut b = client
                 .request(method.clone(), url.clone())
                 .headers(h.clone());
@@ -393,7 +605,7 @@ impl Proxy {
             if !retried
                 && h.contains_key("x-forwarded-host")
                 && next.host_str().is_some_and(|n| matches_name(host, n))
-                && next.origin() != site.upstream.origin()
+                && site.is_some_and(|s| next.origin() != s.upstream.origin())
             {
                 h.remove("x-forwarded-host");
                 seen.remove(&(method.clone(), url.clone()));
@@ -402,6 +614,9 @@ impl Proxy {
             }
             if next.origin() != url.origin() {
                 h = external(&h, replay.is_some());
+                if site.is_none() {
+                    claim_headers.retain(|k, _| cap::allowed(k));
+                }
                 for (k, v) in &claim_headers {
                     h.insert(HeaderName::from_bytes(k.as_bytes())?, v.parse()?);
                 }
@@ -422,9 +637,7 @@ impl Proxy {
         let mut headers = resp.headers().clone();
         clean(&mut headers);
         let status = resp.status();
-        if url.origin() != site.upstream.origin() {
-            headers.remove("set-cookie");
-        } else {
+        if let Some(site) = site.filter(|s| url.origin() == s.upstream.origin()) {
             scope_cookies(&mut headers, site)?;
             if !follow
                 && status.is_redirection()
@@ -439,6 +652,8 @@ impl Proxy {
                 );
                 headers.insert("location", public.parse()?);
             }
+        } else {
+            headers.remove("set-cookie");
         }
         let body = if status == StatusCode::SWITCHING_PROTOCOLS {
             let down = downstream.context("上游意外升级协议")?;
@@ -469,7 +684,7 @@ impl Proxy {
             // 某些存储后端对无扩展名的清单使用通用 MIME。只探测重定向后响应的短前缀，
             // 对普通视频按原顺序交还预读的 Bytes，不会等待整个响应结束。
             let mut prefix = vec![];
-            if seen.len() > 1
+            if (seen.len() > 1 || site.is_none())
                 && format.is_none()
                 && method != Method::HEAD
                 && status == StatusCode::OK
@@ -480,7 +695,7 @@ impl Proxy {
                     || ct.contains("/xml"))
             {
                 (format, prefix) =
-                    timeout(Duration::from_secs(30), probe_manifest(&mut resp)).await??;
+                    timeout(Duration::from_secs(30), probe_manifest(&mut resp, meter)).await??;
             }
             if method == Method::HEAD && (structured || format.is_some()) {
                 clear_representation_headers(&mut headers);
@@ -498,11 +713,11 @@ impl Proxy {
                 ensure!(status != StatusCode::PARTIAL_CONTENT, "无法解析局部清单");
                 let permit =
                     timeout(Duration::from_secs(30), self.parse.clone().acquire_owned()).await??;
-                let buf = read_bounded(&mut resp, limit, prefix).await?;
+                let buf = read_bounded(&mut resp, limit, prefix, meter).await?;
                 let encoding = header(&headers, "content-encoding")
                     .unwrap_or("identity")
                     .to_owned();
-                if cap_path.is_some() && kind == Kind::Media && format.is_some() {
+                if capability && kind == Kind::Media && format.is_some() {
                     depth += 1;
                     ensure!(depth <= 3, "清单嵌套超过三层");
                 }
@@ -512,8 +727,15 @@ impl Proxy {
                 let (data, rewritten) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let mut ctx = Rewrite {
-                        codec: &proxy.codec,
-                        site: &proxy.config.sites[id],
+                        issuer: match (&proxy.mode, &route) {
+                            (Mode::Standalone(codec), Route::Site(id)) => {
+                                Issuer::Standalone(codec, &proxy.config.sites[*id])
+                            }
+                            (Mode::Managed(node, _), Route::Dispatch(claim)) => {
+                                Issuer::Managed(&node.codec, claim)
+                            }
+                            _ => unreachable!("签发上下文与运行模式不一致"),
+                        },
                         depth,
                         budget: limit,
                         learned: vec![],
@@ -528,7 +750,9 @@ impl Proxy {
                         return Ok((buf, false));
                     }
                     let data = ctx.body(&url, &claim_headers, &clear, format, kind)?;
-                    proxy.learn(id, ctx.learned);
+                    if let Route::Site(id) = route {
+                        proxy.learn(id, ctx.learned);
+                    }
                     Ok::<_, anyhow::Error>((data, true))
                 })
                 .await??;
@@ -548,9 +772,14 @@ impl Proxy {
                 }
                 full(data)
             } else {
+                let meter = meter.cloned();
                 StreamBody::new(
                     futures_util::stream::iter(prefix.into_iter().map(Ok))
-                        .chain(resp.bytes_stream())
+                        .chain(resp.bytes_stream().inspect_ok(move |b| {
+                            if let Some(m) = &meter {
+                                m.ingress(b.len());
+                            }
+                        }))
                         .map_ok(Frame::data)
                         .map_err(io::Error::other),
                 )
@@ -565,6 +794,7 @@ impl Proxy {
 }
 async fn probe_manifest(
     resp: &mut reqwest::Response,
+    meter: Option<&Arc<Meter>>,
 ) -> Result<(Option<&'static str>, Vec<Bytes>)> {
     let mut chunks = vec![];
     let mut sample = Vec::with_capacity(512);
@@ -572,6 +802,9 @@ async fn probe_manifest(
         let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? else {
             break;
         };
+        if let Some(m) = meter {
+            m.ingress(chunk.len());
+        }
         if chunk.is_empty() {
             continue;
         }
@@ -600,6 +833,7 @@ async fn read_bounded(
     resp: &mut reqwest::Response,
     limit: usize,
     prefix: Vec<Bytes>,
+    meter: Option<&Arc<Meter>>,
 ) -> Result<Vec<u8>> {
     ensure!(
         resp.content_length().is_none_or(|n| n <= limit as u64),
@@ -612,6 +846,9 @@ async fn read_bounded(
             buf.extend_from_slice(&b);
         }
         while let Some(b) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
+            if let Some(m) = meter {
+                m.ingress(b.len());
+            }
             ensure!(buf.len() + b.len() <= limit, "结构化响应体过大");
             buf.extend_from_slice(&b);
         }
@@ -625,12 +862,22 @@ pub async fn serve(listener: TcpListener, acceptor: TlsAcceptor, proxy: Arc<Prox
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    let heartbeat = match &proxy.mode {
+        Mode::Standalone(_) => None,
+        Mode::Managed(_, reporter) => {
+            let reporter = reporter.lock().unwrap().take().context("心跳任务已启动")?;
+            let (stop, shutdown) = tokio::sync::oneshot::channel();
+            Some((stop, tokio::spawn(reporter.run(shutdown))))
+        }
+    };
     let drain = GracefulShutdown::new();
+    let mut connections = tokio::task::JoinSet::new();
     loop {
         let accepted = tokio::select! {
             biased;
             _=term.recv()=>break,
             _=interrupt.recv()=>break,
+            _=connections.join_next(), if !connections.is_empty()=>continue,
             accepted=listener.accept()=>accepted
         };
         let (socket, peer) = match accepted {
@@ -644,7 +891,7 @@ pub async fn serve(listener: TcpListener, acceptor: TlsAcceptor, proxy: Arc<Prox
         let watcher = drain.watcher();
         let a = acceptor.clone();
         let p = proxy.clone();
-        tokio::spawn(async move {
+        connections.spawn(async move {
             let Ok(Ok(tls)) = timeout(Duration::from_secs(10), a.accept(socket)).await else {
                 return;
             };
@@ -673,6 +920,12 @@ pub async fn serve(listener: TcpListener, acceptor: TlsAcceptor, proxy: Arc<Prox
         .is_err()
     {
         tracing::warn!("连接排空超时");
+        // 未结束的流必须先释放计量守卫，最终快照才能包含最后一帧和准确的连接数。
+        connections.shutdown().await;
+    }
+    if let Some((stop, heartbeat)) = heartbeat {
+        let _ = stop.send(());
+        heartbeat.await?;
     }
     Ok(())
 }

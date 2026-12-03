@@ -1,11 +1,25 @@
 # 相对路径以本配置文件所在目录为基准。
 [server]
+mode = "standalone"
 listen = "0.0.0.0:2083"
 data_dir = "data"
 allow_private_targets = false
 # 可选 capability_key 为标准 Base64 编码的 32 字节密钥。
 structured_limit_mb = 8
 parse_concurrency = 8
+
+# 托管节点设置 server.mode = "managed"，取消以下配置段注释，可省略 [[sites]]。
+# [control]
+# node_id = "node_hk_01"
+# control_url = "https://panel.example.com/control/v1/heartbeat"
+# 优先使用配置，否则读取 EP_NODE_SECRET 和 EP_NODE_PREV_SECRET（标准 Base64，32 字节）。
+# secret = "..."
+# prev_secret = "..."
+# heartbeat_interval_secs = 30
+# idle_heartbeat_secs = 60
+# 本地上限按 GiB 累计已发出的响应体字节，重启沿用 data_dir 中的检查点。0 表示关闭。
+# local_quota_hard_gb = 0
+# insecure_tls = false
 
 [tls]
 mode = "cloudflare"

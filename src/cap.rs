@@ -43,7 +43,7 @@ pub struct Claim {
     pub variables: BTreeMap<String, String>,
 }
 pub struct Codec(aead::LessSafeKey);
-fn random(buf: &mut [u8]) -> Result<()> {
+pub(crate) fn random(buf: &mut [u8]) -> Result<()> {
     SystemRandom::new()
         .fill(buf)
         .map_err(|_| anyhow::anyhow!("系统随机数不可用"))
@@ -209,25 +209,28 @@ pub fn suffix(slots: &[String]) -> String {
 }
 impl Claim {
     pub fn expand(&self, tail: &str) -> Result<Url> {
-        let mut rest = tail;
-        let mut url = self.url.to_string();
-        for i in 0..self.slots.len() {
-            let s = rest
-                .strip_prefix(&format!("/v{i}-"))
-                .context("DASH 参数缺失")?;
-            let end = s.find('/').unwrap_or(s.len());
-            let digits = &s[..end];
-            let (_, format) = NumberFormat::parse(self.slots[i].trim_matches('$'))?;
-            ensure!(format.valid(digits), "无效的 DASH 分片序号或宽度");
-            url = url.replace(&format!("{MARK}{i}x"), digits);
-            rest = &s[end..];
-        }
-        ensure!(rest.is_empty(), "多余的路由参数");
-        let u = Url::parse(&url)?;
-        ensure!(u.origin() == self.url.origin(), "禁止动态模板修改来源");
-        http_url(&u)?;
-        Ok(u)
+        expand(&self.url, &self.slots, tail)
     }
+}
+fn expand(base: &Url, slots: &[String], tail: &str) -> Result<Url> {
+    let mut rest = tail;
+    let mut url = base.to_string();
+    for (i, slot) in slots.iter().enumerate() {
+        let s = rest
+            .strip_prefix(&format!("/v{i}-"))
+            .context("DASH 参数缺失")?;
+        let end = s.find('/').unwrap_or(s.len());
+        let digits = &s[..end];
+        let (_, format) = NumberFormat::parse(slot.trim_matches('$'))?;
+        ensure!(format.valid(digits), "无效的 DASH 分片序号或宽度");
+        url = url.replace(&format!("{MARK}{i}x"), digits);
+        rest = &s[end..];
+    }
+    ensure!(rest.is_empty(), "多余的路由参数");
+    let u = Url::parse(&url)?;
+    ensure!(u.origin() == base.origin(), "禁止动态模板修改来源");
+    http_url(&u)?;
+    Ok(u)
 }
 fn decimal(value: &str, max: usize) -> bool {
     (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
@@ -353,5 +356,261 @@ mod tests {
         assert_eq!(u.query(), Some("_HLS_skip=v2&_HLS_msn=4"));
         assert!(directives(&mut u, "_HLS_part=-2").is_err());
         assert!(directives(&mut u, "_HLS_msn=8").is_err());
+    }
+}
+
+/// 与网关共用的明文契约。子令牌沿用首次签发时间，使吊销也覆盖整棵清单。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DispatchClaimV2 {
+    pub v: u8,
+    pub nid: String,
+    pub sid: String,
+    pub url: Url,
+    pub kind: Kind,
+    pub depth: u8,
+    pub iat: u64,
+    pub exp: u64,
+    pub ip: String,
+    pub ua: String,
+    pub psid: String,
+    pub uid: String,
+    pub headers: Headers,
+    pub slots: Vec<String>,
+    pub vars: BTreeMap<String, String>,
+    pub ref_hosts: Vec<String>,
+}
+impl DispatchClaimV2 {
+    pub fn expand(&self, tail: &str) -> Result<Url> {
+        expand(&self.url, &self.slots, tail)
+    }
+}
+
+/// 用不同的用途标签隔离播放与控制面密钥；节点标识按原始 UTF-8 字节参与派生。
+pub fn derive_key(secret: &[u8; 32], info: &str) -> [u8; 32] {
+    use ring::hkdf::{HKDF_SHA256, Salt};
+    let prk = Salt::new(HKDF_SHA256, b"emby-proxy-v2").extract(secret);
+    let mut key = [0; 32];
+    prk.expand(&[info.as_bytes()], HKDF_SHA256)
+        .unwrap()
+        .fill(&mut key)
+        .unwrap();
+    key
+}
+
+pub struct ManagedCodec {
+    node_id: String,
+    active: aead::LessSafeKey,
+    previous: Option<aead::LessSafeKey>,
+}
+impl ManagedCodec {
+    pub fn new(node_id: &str, active: &[u8; 32], previous: Option<&[u8; 32]>) -> Self {
+        let derive = |secret| {
+            let key = derive_key(secret, &format!("stream-cap:{node_id}"));
+            aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key).unwrap())
+        };
+        Self {
+            node_id: node_id.into(),
+            active: derive(active),
+            previous: previous.map(derive),
+        }
+    }
+    pub fn seal(&self, claim: &DispatchClaimV2) -> Result<String> {
+        let mut nonce = [0; 12];
+        random(&mut nonce)?;
+        self.seal_with_nonce(claim, nonce)
+    }
+    fn seal_with_nonce(&self, claim: &DispatchClaimV2, nonce: [u8; 12]) -> Result<String> {
+        let mut bytes = serde_json::to_vec(claim)?;
+        ensure!(bytes.len() <= 16384, "调度参数过长");
+        self.active
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(b"emby-proxy/2"),
+                &mut bytes,
+            )
+            .map_err(|_| anyhow::anyhow!("无法签发调度令牌"))?;
+        Ok(B64.encode([nonce.as_slice(), &bytes].concat()))
+    }
+    pub fn open(
+        &self,
+        token: &str,
+        peer: std::net::IpAddr,
+        headers: &hyper::HeaderMap,
+        revoked_before: u64,
+    ) -> Result<DispatchClaimV2> {
+        ensure!(token.len() <= 22000, "调度令牌过长");
+        let data = B64.decode(token)?;
+        ensure!(data.len() >= 28, "调度令牌过短");
+        let (nonce, body) = data.split_at(12);
+        let mut claim = None;
+        for key in std::iter::once(&self.active).chain(&self.previous) {
+            // ring 验证失败后缓冲区内容未定义，旧密钥必须从原始密文重试。
+            let mut buf = body.to_vec();
+            if let Ok(raw) = key.open_in_place(
+                aead::Nonce::assume_unique_for_key(nonce.try_into()?),
+                aead::Aad::from(b"emby-proxy/2"),
+                &mut buf,
+            ) {
+                claim = Some(serde_json::from_slice(raw)?);
+                break;
+            }
+        }
+        let c: DispatchClaimV2 = claim.context("调度令牌认证失败")?;
+        ensure!(
+            c.v == 2
+                && c.nid == self.node_id
+                && c.exp > now()
+                && c.iat >= revoked_before
+                && c.depth <= 3,
+            "调度令牌失效"
+        );
+        if !c.ip.is_empty() {
+            let net: ipnet::IpNet = c.ip.parse()?;
+            let ip = peer.to_canonical();
+            // 同时接受契约中的 IPv4 网段和等价的 IPv4-mapped IPv6 网段。
+            let matches = match (net, ip) {
+                (ipnet::IpNet::V6(net), std::net::IpAddr::V4(v4)) => {
+                    net.prefix_len() >= 96
+                        && net.addr().to_ipv4_mapped().is_some()
+                        && net.contains(&v4.to_ipv6_mapped())
+                }
+                _ => net.contains(&ip),
+            };
+            ensure!(matches, "客户端地址不匹配");
+        }
+        if !c.ua.is_empty() {
+            ensure!(
+                headers
+                    .get("user-agent")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.to_ascii_lowercase().contains(&c.ua)),
+                "客户端家族不匹配"
+            );
+        }
+        if !c.ref_hosts.is_empty() {
+            for value in headers
+                .get_all("referer")
+                .iter()
+                .chain(headers.get_all("origin"))
+            {
+                let origin = Url::parse(value.to_str()?)?;
+                http_url(&origin)?;
+                ensure!(
+                    c.ref_hosts
+                        .iter()
+                        .any(|p| crate::network::matches_name(p, origin.host_str().unwrap())),
+                    "来源域名不匹配"
+                );
+            }
+        }
+        Ok(c)
+    }
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::*;
+    use crate::control::{hex, signature};
+    use hyper::HeaderMap;
+    use serde_json::Value;
+    use std::net::IpAddr;
+
+    fn vector() -> Value {
+        serde_json::from_str(include_str!("../tests/managed-vector.json")).unwrap()
+    }
+    fn claim() -> DispatchClaimV2 {
+        serde_json::from_str(vector()["plaintext"].as_str().unwrap()).unwrap()
+    }
+
+    // 固定向量由 Web Crypto 独立生成，同时锁定字段名、JSON 字节和 GCM 标签布局。
+    #[test]
+    fn web_crypto_vector() -> Result<()> {
+        let v = vector();
+        let field = |k: &str| v[k].as_str().unwrap();
+        let secret = key_bytes(field("node_secret"))?;
+        let id = field("node_id");
+        let cap = derive_key(&secret, &format!("stream-cap:{id}"));
+        let ctrl = derive_key(&secret, &format!("control-hmac:{id}"));
+        assert_eq!(hex(&cap), field("cap_key_hex"));
+        assert_eq!(hex(&ctrl), field("ctrl_key_hex"));
+        let codec = ManagedCodec::new(id, &secret, None);
+        let nonce = std::array::from_fn(|i| i as u8);
+        assert_eq!(hex(&nonce), field("nonce_hex"));
+        assert_eq!(codec.seal_with_nonce(&claim(), nonce)?, field("token"));
+        let decoded = codec.open(field("token"), "127.0.0.1".parse()?, &HeaderMap::new(), 0)?;
+        assert_eq!(serde_json::to_string(&decoded)?, field("plaintext"));
+        let body = field("body").as_bytes();
+        assert_eq!(
+            hex(ring::digest::digest(&ring::digest::SHA256, body).as_ref()),
+            field("body_sha256")
+        );
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &ctrl);
+        assert_eq!(
+            signature(&key, v["ts"].as_u64().unwrap(), field("nonce"), body),
+            field("sig")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_and_bindings() -> Result<()> {
+        let old = ManagedCodec::new("n1", &[1; 32], None);
+        let current = ManagedCodec::new("n1", &[2; 32], Some(&[1; 32]));
+        let other = ManagedCodec::new("n2", &[2; 32], Some(&[1; 32]));
+        let peer: IpAddr = "::ffff:203.0.113.42".parse()?;
+        let mut headers = HeaderMap::new();
+        headers.insert("user-agent", "Player INFUSE/8".parse()?);
+        let mut c = claim();
+        c.ip = "203.0.113.0/24".into();
+        c.ua = "infuse".into();
+        c.ref_hosts = vec!["watch.local".into(), "*.example.com".into()];
+        let token = old.seal(&c)?;
+        current.open(&token, peer, &headers, c.iat)?;
+        assert!(other.open(&token, peer, &headers, 0).is_err());
+        assert!(current.open(&token, peer, &headers, c.iat + 1).is_err());
+        assert!(
+            current
+                .open(&token, "203.0.114.1".parse()?, &headers, 0)
+                .is_err()
+        );
+        assert!(current.open(&token, peer, &HeaderMap::new(), 0).is_err());
+        assert!(old.open(&current.seal(&c)?, peer, &headers, 0).is_err());
+        headers.insert("referer", "https://watch.local/play".parse()?);
+        headers.insert("origin", "https://A.example.com:2083".parse()?);
+        current.open(&token, peer, &headers, 0)?;
+        for bad in [
+            "https://example.com",
+            "https://notexample.com",
+            "https://a.example.com.attacker.test",
+            "null",
+        ] {
+            headers.insert("origin", bad.parse()?);
+            assert!(current.open(&token, peer, &headers, 0).is_err());
+        }
+        headers.remove("origin");
+        headers.insert("referer", "https://elsewhere.invalid/".parse()?);
+        assert!(current.open(&token, peer, &headers, 0).is_err());
+        headers.remove("referer");
+        let invalid = |c: &DispatchClaimV2| {
+            current
+                .open(&current.seal(c).unwrap(), peer, &headers, 0)
+                .is_err()
+        };
+        assert!(invalid(&DispatchClaimV2 {
+            nid: "n2".into(),
+            ..c.clone()
+        }));
+        assert!(invalid(&DispatchClaimV2 { v: 1, ..c.clone() }));
+        assert!(invalid(&DispatchClaimV2 {
+            depth: 4,
+            ..c.clone()
+        }));
+        assert!(invalid(&DispatchClaimV2 {
+            exp: now(),
+            ..c.clone()
+        }));
+        c.ip = "::ffff:203.0.113.0/120".into();
+        current.open(&current.seal(&c)?, peer, &headers, 0)?;
+        Ok(())
     }
 }

@@ -1,6 +1,7 @@
 pub mod cap;
 pub mod cert;
 pub mod config;
+pub mod control;
 pub mod dash;
 mod dns;
 pub mod logfile;

@@ -1,5 +1,5 @@
 use crate::{
-    cap::{self, Claim, Codec, Headers, Kind},
+    cap::{self, Claim, Codec, DispatchClaimV2, Headers, Kind, ManagedCodec},
     config::{Site, http_url},
 };
 use anyhow::{Context, Result, ensure};
@@ -16,9 +16,13 @@ pub fn manifest(path: &str) -> Option<&'static str> {
         None
     }
 }
+/// 两种入口共享清单解析器，签发上下文决定子链接的路径与授权范围。
+pub enum Issuer<'a> {
+    Standalone(&'a Codec, &'a Site),
+    Managed(&'a ManagedCodec, &'a DispatchClaimV2),
+}
 pub struct Rewrite<'a> {
-    pub codec: &'a Codec,
-    pub site: &'a Site,
+    pub issuer: Issuer<'a>,
     pub depth: u8,
     pub budget: usize,
     pub learned: Vec<(String, Kind)>,
@@ -114,25 +118,43 @@ impl Rewrite<'_> {
         let depth = self.depth + u8::from(kind == Kind::Manifest);
         ensure!(depth <= 3, "清单嵌套超过三层");
         let suffix = cap::suffix(&slots);
-        let c = Claim {
-            site: self.site.identity(),
-            url: u,
-            kind,
-            headers: headers.clone(),
-            depth,
-            expires: cap::now() + 86400,
-            slots,
-            variables: if kind == Kind::Manifest {
-                self.variables.clone()
-            } else {
-                Default::default()
-            },
+        let variables = if kind == Kind::Manifest {
+            self.variables.clone()
+        } else {
+            BTreeMap::new()
         };
-        let path = format!(
-            "{}/_ep/d/{}{suffix}",
-            self.site.path_prefix,
-            self.codec.seal(&c)?
-        );
+        let path = match self.issuer {
+            Issuer::Standalone(codec, site) => {
+                let c = Claim {
+                    site: site.identity(),
+                    url: u,
+                    kind,
+                    headers: headers.clone(),
+                    depth,
+                    expires: cap::now() + 86400,
+                    slots,
+                    variables,
+                };
+                format!("{}/_ep/d/{}{suffix}", site.path_prefix, codec.seal(&c)?)
+            }
+            Issuer::Managed(codec, parent) => {
+                // 绝对分片地址也可能跨源，按重定向规则剥离父清单的源站凭证。
+                let mut child_headers = headers.clone();
+                if u.origin() != base.origin() {
+                    child_headers.retain(|k, _| cap::allowed(k));
+                }
+                let c = DispatchClaimV2 {
+                    url: u,
+                    kind,
+                    headers: child_headers,
+                    depth,
+                    slots,
+                    vars: variables,
+                    ..parent.clone()
+                };
+                format!("/_ep/s/{}{suffix}", codec.seal(&c)?)
+            }
+        };
         self.budget = self
             .budget
             .checked_sub(path.len())
@@ -192,7 +214,8 @@ impl Rewrite<'_> {
                         };
                         if (stream || key == "deliveryurl")
                             && let Ok(target) = base.join(s)
-                            && target.origin() == self.site.upstream.origin()
+                            && let Issuer::Standalone(_, site) = self.issuer
+                            && target.origin() == site.upstream.origin()
                             && base.origin() == target.origin()
                         {
                             crate::config::http_url(&target)?;
@@ -206,7 +229,7 @@ impl Rewrite<'_> {
                             // 同源播放和字幕链接必须允许客户端追加 seek、会话及认证参数。
                             if headers.is_empty() && !(key == "deliveryurl" && external_sub) {
                                 if absolute || s.starts_with('/') {
-                                    let path = self.site.client_path(target.path());
+                                    let path = site.client_path(target.path());
                                     *s = format!("{path}{}", &target[url::Position::AfterPath..]);
                                 }
                                 continue;

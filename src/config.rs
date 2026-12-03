@@ -20,11 +20,14 @@ pub struct Config {
     pub tls: Tls,
     #[serde(default)]
     pub log: Log,
+    pub control: Option<Control>,
+    #[serde(default)]
     pub sites: Vec<Site>,
 }
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
+    pub mode: String,
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
     pub allow_private_targets: bool,
@@ -35,6 +38,7 @@ pub struct Server {
 impl Default for Server {
     fn default() -> Self {
         Self {
+            mode: "standalone".into(),
             listen: ([0, 0, 0, 0], 2083).into(),
             data_dir: "data".into(),
             allow_private_targets: false,
@@ -42,6 +46,56 @@ impl Default for Server {
             structured_limit_mb: 8,
             parse_concurrency: 8,
         }
+    }
+}
+/// 仅托管节点需要配置主控。密钥在加载时解析环境变量，避免运行中轮换不一致。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub node_id: String,
+    pub control_url: Url,
+    pub secret: Option<String>,
+    pub prev_secret: Option<String>,
+    #[serde(default = "busy_interval")]
+    pub heartbeat_interval_secs: u64,
+    #[serde(default = "idle_interval")]
+    pub idle_heartbeat_secs: u64,
+    #[serde(default)]
+    pub local_quota_hard_gb: u64,
+    #[serde(default)]
+    pub insecure_tls: bool,
+}
+fn busy_interval() -> u64 {
+    30
+}
+fn idle_interval() -> u64 {
+    60
+}
+impl Control {
+    fn validate(&mut self) -> Result<()> {
+        ensure!(
+            !self.node_id.trim().is_empty()
+                && self.node_id.trim() == self.node_id
+                && reqwest::header::HeaderValue::from_str(&self.node_id).is_ok(),
+            "无效的 node_id"
+        );
+        http_url(&self.control_url)?;
+        ensure!(
+            (5..=300).contains(&self.heartbeat_interval_secs)
+                && (10..=600).contains(&self.idle_heartbeat_secs),
+            "心跳间隔超出范围"
+        );
+        if self.secret.is_none() {
+            self.secret = std::env::var("EP_NODE_SECRET").ok();
+        }
+        if self.prev_secret.is_none() {
+            self.prev_secret = std::env::var("EP_NODE_PREV_SECRET").ok();
+        }
+        key_bytes(self.secret.as_deref().context("缺少节点密钥")?)?;
+        if let Some(s) = &self.prev_secret {
+            key_bytes(s)?;
+        }
+        Ok(())
     }
 }
 #[derive(Deserialize)]
@@ -200,7 +254,15 @@ impl Config {
             ),
             _ => anyhow::bail!("未知 TLS 模式"),
         }
-        ensure!(!self.sites.is_empty(), "至少需要一个站点");
+        match self.server.mode.as_str() {
+            "standalone" => ensure!(!self.sites.is_empty(), "至少需要一个站点"),
+            "managed" => self
+                .control
+                .as_mut()
+                .context("托管模式需要 [control]")?
+                .validate()?,
+            _ => anyhow::bail!("未知的 server.mode"),
+        }
         let mut seen = HashSet::new();
         for s in &mut self.sites {
             http_url(&s.upstream)?;
@@ -282,5 +344,54 @@ mod tests {
         c.server.listen.set_port(2083);
         c.log.max_total_mb = 51;
         assert!(c.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::*;
+    #[test]
+    fn modes_and_control_limits() -> Result<()> {
+        let mut c: Config = toml::from_str(EXAMPLE)?;
+        c.sites.clear();
+        assert!(c.validate().is_err());
+        c.server.mode = "managed".into();
+        assert!(c.validate().is_err());
+        c.control = Some(toml::from_str(&format!(
+            "node_id='n1'\ncontrol_url='https://panel.test/control/v1/heartbeat'\nsecret='{}'",
+            STANDARD.encode([7; 32])
+        ))?);
+        c.validate()?;
+        let ctrl = c.control.as_mut().unwrap();
+        assert_eq!(
+            (
+                ctrl.heartbeat_interval_secs,
+                ctrl.idle_heartbeat_secs,
+                ctrl.local_quota_hard_gb,
+                ctrl.insecure_tls
+            ),
+            (30, 60, 0, false)
+        );
+        ctrl.heartbeat_interval_secs = 4;
+        assert!(ctrl.validate().is_err());
+        ctrl.heartbeat_interval_secs = 300;
+        ctrl.idle_heartbeat_secs = 601;
+        assert!(ctrl.validate().is_err());
+        ctrl.idle_heartbeat_secs = 10;
+        ctrl.prev_secret = Some(STANDARD.encode([1; 31]));
+        assert!(ctrl.validate().is_err());
+        ctrl.prev_secret = Some(STANDARD.encode([1; 32]));
+        ctrl.validate()?;
+        ctrl.control_url = Url::parse("file:///dev/null")?;
+        assert!(ctrl.validate().is_err());
+        ctrl.control_url = Url::parse("http://panel.test")?;
+        ctrl.node_id.clear();
+        assert!(ctrl.validate().is_err());
+        ctrl.node_id = "n1".into();
+        ctrl.secret = Some("invalid".into());
+        assert!(ctrl.validate().is_err());
+        c.server.mode = "auto".into();
+        assert!(c.validate().is_err());
+        Ok(())
     }
 }
