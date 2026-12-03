@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Meridian / Apple TV 现代媒体控制中心设计令牌 */
+:root {
+  --surface-canvas: #f4f5f7;
+  --surface-elevated: rgba(255, 255, 255, 0.84);
+  --surface-card: rgba(255, 255, 255, 0.78);
+  --surface-subtle: rgba(15, 23, 42, 0.045);
+  --surface-hover: rgba(15, 23, 42, 0.065);
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-primary: #0a84ff;
+  --accent-secondary: #5e5ce6;
+  --status-ok: #16a34a;
+  --status-warn: #d97706;
+  --status-danger: #dc2626;
+  --chart-grid: rgba(15, 23, 42, 0.08);
+  --chart-axis: #64748b;
+  --chart-tooltip-bg: rgba(255, 255, 255, 0.96);
+  --ambient-top: radial-gradient(920px circle at 12% -10%, rgba(10, 132, 255, 0.09), transparent 55%),
+    radial-gradient(760px circle at 88% 0%, rgba(94, 92, 230, 0.08), transparent 50%);
+}
+
+.dark {
+  --surface-canvas: #090a0f;
+  --surface-elevated: rgba(22, 24, 33, 0.86);
+  --surface-card: rgba(20, 22, 31, 0.74);
+  --surface-subtle: rgba(255, 255, 255, 0.045);
+  --surface-hover: rgba(255, 255, 255, 0.075);
+  --border-subtle: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f5f7fa;
+  --text-secondary: #a1a8b8;
+  --text-muted: #70788a;
+  --accent-primary: #3b9eff;
+  --accent-secondary: #818cf8;
+  --status-ok: #34d399;
+  --status-warn: #fbbf24;
+  --status-danger: #f87171;
+  --chart-grid: rgba(255, 255, 255, 0.07);
+  --chart-axis: #7d8699;
+  --chart-tooltip-bg: rgba(18, 20, 29, 0.96);
+  --ambient-top: radial-gradient(960px circle at 10% -15%, rgba(59, 158, 255, 0.14), transparent 52%),
+    radial-gradient(840px circle at 92% -10%, rgba(129, 140, 248, 0.11), transparent 48%);
+}
+
+@theme inline {
+  --color-canvas: var(--surface-canvas);
+  --color-elevated: var(--surface-elevated);
+  --color-card: var(--surface-card);
+  --color-subtle: var(--surface-subtle);
+  --color-hover: var(--surface-hover);
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-accent: var(--accent-primary);
+  --color-accent-alt: var(--accent-secondary);
+  --color-ok: var(--status-ok);
+  --color-warn: var(--status-warn);
+  --color-danger: var(--status-danger);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: var(--surface-canvas);
+    background-image: var(--ambient-top);
+    background-attachment: fixed;
+    color: var(--text-primary);
+  }
+}
+
+/* 柔和毛玻璃面板基础类 */
+.glass-panel {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+}
+
+.glass-elevated {
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+}
+
+/* 等宽数字对齐 */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 精致滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
