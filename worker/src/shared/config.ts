@@ -115,8 +115,8 @@ export const settingsSchema = z.object({
   ip_blacklist: networks.default([]),
   blocked_countries: list.default([]),
   blocked_user_agents: list.default(['aria2', 'wget', 'curl', 'IDM']),
-  // 默认 30 天（2592000 秒），适合 Emby 海报/剧照长期边缘缓存加速
-  default_cache_ttl_sec: count.default(2592000),
+  // 默认 1 天（86400 秒），仅写入 Cloudflare 边缘缓存，不占用自建推流机磁盘
+  default_cache_ttl_sec: count.default(86400),
   cf_graphql_enabled: flag.default(true),
   cf_zone_id: z.string().default(''),
   token_ttl_sec: positive.max(86400).default(14400),

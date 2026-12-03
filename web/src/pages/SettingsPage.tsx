@@ -73,7 +73,7 @@ interface SettingsDraft {
   github_sync_token_configured: boolean;
 }
 
-const DEFAULT_CACHE_TTL_SEC = 2592000;
+const DEFAULT_CACHE_TTL_SEC = 86400;
 
 const DEFAULT_SETTINGS_DRAFT: SettingsDraft = {
   default_ip_binding: 'subnet',
@@ -617,7 +617,7 @@ export function SettingsPage() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <Field
                     label="全局默认图片边缘缓存 TTL（秒）"
-                    hint="默认 2592000 秒（30 天）；单站点未单独设置时生效，适合 Emby 海报与剧照长期边缘加速"
+                    hint="默认 86400 秒（1 天）；仅在 Cloudflare 边缘缓存加速，不会在自建推流机本地落盘"
                   >
                     <Input
                       type="number"

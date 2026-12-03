@@ -247,7 +247,7 @@ it('推流机地址缺失协议头返回明确 400 而非 500，合法 HTTPS 地
   );
   const cfg = await h.data('settings');
   expect(cfg.settings.worker_monthly_bytes_limit).toBe(0);
-  expect(cfg.settings.default_cache_ttl_sec).toBe(2592000);
+  expect(cfg.settings.default_cache_ttl_sec).toBe(86400);
 });
 it('在线检查更新与触发 GitHub Actions 同步升级', async () => {
   const h = setup();
