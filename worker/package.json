@@ -7,6 +7,8 @@
     "node": ">=22.13"
   },
   "scripts": {
+    "build": "tsc --noEmit",
+    "deploy": "npx wrangler deploy",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

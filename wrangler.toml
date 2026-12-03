@@ -1,0 +1,22 @@
+# Cloudflare 一键部署默认配置：面板 Worker（含 React 静态资源 + 面板 API + 心跳主控 + D1 自动建表）
+name = "emby-panel"
+main = "worker/src/panel-entry.ts"
+compatibility_date = "2025-10-01"
+workers_dev = true
+
+# 部署完成后请在 Cloudflare 控制台 -> Settings -> Domains & Routes
+# 为本 Worker 绑定自定义一级子域名（例如：panel.你的域名.com）。
+
+[[d1_databases]]
+binding = "DB"
+database_name = "emby-proxy"
+migrations_dir = "worker/migrations"
+
+[assets]
+directory = "web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/panel/api/*", "/control/*"]
+
+[triggers]
+crons = ["*/15 * * * *"]

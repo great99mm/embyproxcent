@@ -1,0 +1,8 @@
+{
+  "name": "embyproxcent-panel-deploy",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix web ci && npm --prefix web run build && npm --prefix worker ci",
+    "deploy": "./worker/node_modules/.bin/wrangler d1 migrations apply DB --remote -c wrangler.toml && ./worker/node_modules/.bin/wrangler deploy -c wrangler.toml"
+  }
+}

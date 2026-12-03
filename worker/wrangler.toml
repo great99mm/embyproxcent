@@ -1,0 +1,16 @@
+# Cloudflare 一键部署默认配置：Emby 代理与智能调度网关 Worker
+name = "emby-gateway"
+main = "src/gateway-entry.ts"
+compatibility_date = "2025-10-01"
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = true
+
+# 部署完成后请务必确认：
+# 1. Settings -> Bindings -> DB 绑定到与 emby-panel 同一个 D1 数据库（emby-proxy）。
+# 2. Settings -> Variables and Secrets 中的 MASTER_KEY 与 emby-panel 完全一致。
+# 3. Settings -> Domains & Routes 为每个 Emby 源站添加独立一级子域名（如 emby1.你的域名.com）。
+
+[[d1_databases]]
+binding = "DB"
+database_name = "emby-proxy"
+migrations_dir = "migrations"

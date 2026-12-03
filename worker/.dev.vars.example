@@ -1,0 +1,2 @@
+# 32 字节标准 Base64 主密钥（必须与 emby-panel 中填写的 MASTER_KEY 完全一致）
+MASTER_KEY=

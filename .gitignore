@@ -2,3 +2,7 @@
 /config.toml
 /data/
 /logs/
+/.wrangler/
+/.dev.vars
+/.dev.vars.*
+!/.dev.vars.example

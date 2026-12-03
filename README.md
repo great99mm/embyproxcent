@@ -1,49 +1,108 @@
-# emby-proxy
+# EmbyProxCent（emby-proxy）
 
-基于 **Cloudflare Workers + D1（边缘控制面与调度网关）** 与 **Rust 单文件 HTTPS 推流反代机（分布式数据面）** 的 Emby 反代与智能调度平台，同时完全保留原有 Rust 单机独立反代模式。
+基于 **Cloudflare Workers + D1（边缘控制面与调度网关）** 与 **Rust 单文件 HTTPS 推流反代机（分布式数据面）** 的 Emby 反代与智能调度平台，适配 Cloudflare 免费版（无需额外开通 CF Pages），同时保留原有 Rust 单机独立反代模式。
 
-## 架构概览
+---
 
-仓库采用单仓三模块结构，适配 Cloudflare 免费版（无需单独维护 CF Pages）：
+## 一键部署到 Cloudflare（推荐，免本地环境）
+
+本系统采用「**面板 Worker + 网关 Worker 共享同一个 D1 数据库**」架构，既能用 Workers Static Assets 免费托管 React 管理面板（静态资源不扣每天 10 万次免费额度），又能彻底避免面板首页与 Emby 网页端首页的路径冲突。
+
+> **一键部署前注意**：请确保你的 GitHub 仓库为 **Public（公开）**，或在 Cloudflare 授权 GitHub 时勾选了本私有仓库权限。
+
+### 准备工作（只需 1 分钟）
+
+1. **一个已托管在 Cloudflare DNS 的域名**（免费版 Universal SSL 仅覆盖一级子域名 `*.你的域名.com`，因此面板和各个 Emby 源站都请使用一级子域名，如 `panel.example.com`、`emby1.example.com`）。
+2. **提前生成一个 32 字节标准 Base64 主密钥 `MASTER_KEY`**（下面两个 Worker **必须填完全相同的值**）：
+   - Linux / macOS 终端：`openssl rand -base64 32`
+   - Windows PowerShell：`[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }) -as [byte[]])`
+   - 浏览器控制台（按 F12）：`btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))`
+3. **准备一个初始面板登录密码 `ADMIN_BOOTSTRAP_PASSWORD`**（至少 8 位，部署登录后可在面板内修改）。
+
+---
+
+### 第一步：一键部署管理面板与主控（`emby-panel`）
+
+点击下方按钮，Cloudflare 会自动拉取代码、构建 React 静态面板、自动创建名为 `emby-proxy` 的 D1 数据库并执行建表迁移：
+
+[![Deploy Panel to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/great99mm/embyproxcent)
+
+**在跳转后的 Cloudflare 页面按提示操作**：
+
+1. 连接并授权你的 GitHub 账号（如尚未授权），Cloudflare 会在你的账号下复制部署仓库。
+2. 在环境变量 / Secrets 填写框中填入：
+   - `MASTER_KEY`：粘贴准备好的 32 字节 Base64 主密钥
+   - `ADMIN_BOOTSTRAP_PASSWORD`：填写你的首次登录管理员密码（至少 8 位）
+3. 确认构建命令与部署命令（Cloudflare 会自动读取根目录 `package.json` 预填，无需改动），点击 **Create and Deploy** 等待构建完成。
+4. 部署成功后，进入 Cloudflare 控制台 -> **Workers & Pages** -> `emby-panel` -> **Settings** -> **Domains & Routes** -> **Add** -> 选择 **Custom domain**，绑定你的面板一级子域名（例如 `panel.你的域名.com`）。
+
+---
+
+### 第二步：一键部署 Emby 代理与智能调度网关（`emby-gateway`）
+
+点击下方按钮部署负责 Emby 子域名反代、地区调度、图片边缘缓存与防盗链的网关 Worker：
+
+[![Deploy Gateway to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/great99mm/embyproxcent/tree/main/worker)
+
+**在跳转后的 Cloudflare 页面及部署后按提示操作**：
+
+1. 在 Secrets 填写框中填入与第一步**完全一致的 `MASTER_KEY`**，点击 **Create and Deploy**。
+2. **【关键一步：共享同一个 D1 数据库】** 部署完成后，进入 Cloudflare 控制台 -> **Workers & Pages** -> `emby-gateway` -> **Settings** -> **Bindings**：
+   - 找到 D1 数据库绑定 `DB`，点击编辑，将其指向**第一步 `emby-panel` 创建的同一个 D1 数据库**（如果一键部署时多建了一个空的 D1 数据库，把 `emby-gateway` 的 `DB` 切到 `emby-panel` 正在使用的那个，再把多余的空库删掉即可）。
+3. **绑定 Emby 源站子域名**：进入 `emby-gateway` -> **Settings** -> **Domains & Routes** -> **Add** -> **Custom domain**，为每个要反代的 Emby 源站添加一个一级子域名（例如 `emby1.你的域名.com`、`emby2.你的域名.com`）。
+
+---
+
+### 第三步：登录面板并接入源站 / 反代推流机
+
+1. 浏览器打开 `https://panel.你的域名.com`，使用第一步设置的密码登录。
+2. **添加 Emby 源站**：进入「Emby 源站」-> 新增源站，填入上面在 `emby-gateway` 绑定的子域名（如 `emby1.你的域名.com`）和真实上游地址，保存并点击「连通性测试」确认正常。
+   - *此时即使还没添加 VPS 推流机，系统默认也会由 `emby-gateway` 进行零拷贝兜底推流，Emby 客户端已可直接连接 `https://emby1.你的域名.com` 使用。*
+3. **接入 VPS 反代推流机（推荐，大流量不占 CF 额度）**：
+   - 在面板进入「反代推流机」-> 新增推流机，填写节点名称、节点公网地址（如 `https://node-hk1.你的域名.com:2083`）、月流量配额与熔断阈值。
+   - 创建后会一次性展示该节点的专属密钥、自动生成的托管模式 `config.toml` 以及一键安装启动命令；在 VPS 上准备好 `emby-proxy` 二进制并配置 `CF_API_TOKEN`（用于自动签发 HTTPS 证书）后，直接执行面板给出的安装命令即可上线并自动向主控上报心跳与流量。
+4. **配置地区预设调度**：进入「地区调度」新增规则（支持国家码如 `CN`、`HK,TW,MO`、通配符 `*` 以及中国电信/联通/移动 ASN 快捷选择），用页面内置的「调度模拟器」即可实时验证命中结果与耗尽降级路径。
+
+---
+
+## 核心功能与架构概览
+
+仓库采用单仓三模块结构：
 
 - **根目录 (`src/`)**：Rust `emby-proxy` 推流反代程序，支持 `standalone`（单机模式）与 `managed`（受控推流机模式：一机一密零直连门禁、AES-256-GCM 能力令牌验签、302 跟随与 HLS/DASH 续签、精确字节流量计量与 HMAC 幂等心跳上报）。
 - **`worker/`**：Cloudflare 双 Worker 后端（共用同一个 D1 数据库与 `MASTER_KEY`）：
-  - **面板 Worker (`wrangler.panel.toml.example`)**：通过 Workers Static Assets 免费托管 `web/dist` 静态管理面板（不扣每日 10 万次 Worker 请求额度），同源提供 `/panel/api/v1/*` 管理接口、`/control/v1/heartbeat` 推流机心跳接收与 Cron 定时巡检/周期配额重置。
-  - **网关 Worker (`wrangler.gateway.toml.example`)**：按独立一级子域名路由各 Emby 源站，提供 `request.cf` 地区/运营商预设调度、流量耗尽自动切换与全节点耗尽默认 Workers 零拷贝兜底、四层防盗链、跨用户共享的图片边缘缓存加速，以及真实播放/设备/访问批量聚合统计。
+  - **面板 Worker (`wrangler.toml` / `worker/wrangler.panel.toml.example`)**：通过 Workers Static Assets 免费托管 `web/dist` 静态管理面板，同源提供 `/panel/api/v1/*` 管理接口、`/control/v1/heartbeat` 推流机心跳接收与 Cron 定时巡检/周期配额重置。
+  - **网关 Worker (`worker/wrangler.toml` / `worker/wrangler.gateway.toml.example`)**：按独立一级子域名路由各 Emby 源站，提供 `request.cf` 地区/运营商预设调度、流量耗尽自动切换与全节点耗尽默认 Workers 零拷贝兜底、四层防盗链、跨用户共享的图片边缘缓存加速，以及真实播放/设备/访问批量聚合统计。
 - **`web/`**：React 19 + TypeScript + Vite + Tailwind CSS 静态管理面板（总览大屏、源站管理、推流机管理与一键配置生成、地区预设调度与模拟器、播放热力图与设备分析、防盗链与备份恢复）。
 
-## Cloudflare Workers 分布式部署步骤
+---
 
-1. **构建静态管理面板**
+## 命令行手动部署到 Cloudflare（进阶）
+
+如果你更习惯本地通过 Wrangler CLI 部署，也可按以下步骤执行：
 
 ```sh
-cd web
-npm ci
+# 1. 构建前端静态资源并安装依赖
 npm run build
-```
 
-2. **初始化 D1 数据库并部署双 Worker**
+# 2. 创建共享 D1 数据库（记录输出的 database_id）
+./worker/node_modules/.bin/wrangler d1 create emby-proxy
 
-```sh
-cd ../worker
-npm ci
-cp wrangler.panel.toml.example wrangler.panel.toml
-cp wrangler.gateway.toml.example wrangler.gateway.toml
-# 将两份配置中的 database_id 与路由域名替换为你的 Cloudflare D1 ID 及一级子域名
+# 3. 准备两份正式配置文件，把 database_id 与 custom_domain 改成你的值
+cp worker/wrangler.panel.toml.example worker/wrangler.panel.toml
+cp worker/wrangler.gateway.toml.example worker/wrangler.gateway.toml
+
+# 4. 执行 D1 建表迁移并写入一致的 MASTER_KEY 与初始管理员密码
+cd worker
 npx wrangler d1 migrations apply emby-proxy --remote -c wrangler.panel.toml
-
-# 为两个 Worker 写入同一个 32 字节标准 Base64 MASTER_KEY，并为面板设置初始管理员密码
 npx wrangler secret put MASTER_KEY -c wrangler.panel.toml
 npx wrangler secret put ADMIN_BOOTSTRAP_PASSWORD -c wrangler.panel.toml
 npx wrangler secret put MASTER_KEY -c wrangler.gateway.toml
 
+# 5. 发布面板 Worker 与网关 Worker
 npx wrangler deploy -c wrangler.panel.toml
 npx wrangler deploy -c wrangler.gateway.toml
 ```
-
-3. **接入 Rust 推流反代机（受控模式）**
-
-在面板「反代推流机」页面新增节点，面板会自动生成对应节点密钥、`mode = "managed"` 的 `config.toml` 及一键安装命令。在推流机上编译或放置 `emby-proxy` 二进制并按提示启动即可接入主控心跳与调度。
 
 ---
 
