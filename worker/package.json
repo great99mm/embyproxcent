@@ -1,0 +1,28 @@
+{
+  "name": "emby-proxy-workers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "ipaddr.js": "^2.2.0",
+    "tldts": "^7.0.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251001.0",
+    "@types/node": "^22.0.0",
+    "esbuild": "0.25.4",
+    "miniflare": "4.20251011.1",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.4",
+    "wrangler": "4.45.0"
+  }
+}

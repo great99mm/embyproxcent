@@ -1,0 +1,22 @@
+name = "emby-panel"
+main = "src/panel-entry.ts"
+compatibility_date = "2025-10-01"
+workers_dev = false
+routes = [{ pattern = "panel.example.com", custom_domain = true }]
+
+# 使用 wrangler secret put 设置 MASTER_KEY（32 字节标准 Base64，与网关一致）
+# 及 ADMIN_BOOTSTRAP_PASSWORD（首次登录密码）。
+[[d1_databases]]
+binding = "DB"
+database_name = "emby-proxy"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/panel/api/*", "/control/*"]
+
+[triggers]
+crons = ["*/15 * * * *"]
