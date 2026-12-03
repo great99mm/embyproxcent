@@ -40,8 +40,12 @@ export function success(data: unknown, headers?: HeadersInit) {
 }
 export function failure(error: unknown) {
   let e = error;
-  if (e instanceof ZodError)
-    e = new HttpError(400, '字段格式不正确：' + e.issues.map((i) => i.path.join('.')).join('、'));
+  if (e instanceof ZodError) {
+    const detail = e.issues
+      .map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message))
+      .join('；');
+    e = new HttpError(400, '字段格式不正确：' + detail);
+  }
   if (
     e instanceof Error &&
     /UNIQUE constraint failed|FOREIGN KEY constraint failed/.test(e.message)

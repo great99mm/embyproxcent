@@ -24,6 +24,7 @@ const networks = list.refine(
 );
 const http = z
   .string()
+  .trim()
   .max(4096)
   .refine((s) => {
     try {
@@ -31,7 +32,19 @@ const http = z
     } catch {
       return false;
     }
-  }, '需要公网 HTTP(S) 地址');
+  }, '需要公网 HTTP(S) 地址（如 https://origin.example.com）');
+// 单独校验公网 HTTPS 地址，避免链式 refine 对非法 URL 调用 new URL() 抛出未捕获异常。
+const httpsUrl = z
+  .string()
+  .trim()
+  .max(4096)
+  .refine((s) => {
+    try {
+      return publicUrl(s).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, '推流机需要公网 HTTPS 地址（如 https://node.example.com:2083）');
 export const securitySchema = z.object({
   ip_binding: z.enum(['subnet', 'strict', 'off']),
   bind_ua: flag,
@@ -55,7 +68,7 @@ export const siteSchema = z.object({
 });
 export const nodeSchema = z.object({
   name: label,
-  endpoint_url: http.refine((s) => new URL(s).protocol === 'https:', '推流机需要 HTTPS'),
+  endpoint_url: httpsUrl,
   region_tag: z.string().max(100).default(''),
   enabled: flag.default(true),
   monthly_quota_bytes: count.default(0),

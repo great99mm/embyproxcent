@@ -84,10 +84,20 @@ function nodeToDraft(node: NodeItem): NodeDraft {
   };
 }
 
+function normalizeEndpointUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  // 用户若只输入了域名或 域名:端口，自动补全 https:// 协议头
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
 function draftToPayload(draft: NodeDraft): NodeFormPayload {
   return {
     name: draft.name.trim(),
-    endpoint_url: draft.endpoint_url.trim().replace(/\/+$/, ''),
+    endpoint_url: normalizeEndpointUrl(draft.endpoint_url),
     region_tag: draft.region_tag.trim().toUpperCase(),
     monthly_quota_bytes: Math.max(0, Math.round((Number(draft.monthly_quota_gb) || 0) * BYTES_PER_GB)),
     quota_reset_day: Math.min(28, Math.max(1, Math.round(Number(draft.quota_reset_day) || 1))),
@@ -165,9 +175,13 @@ export function NodesPage() {
       toast.error('请填写节点名称与访问端点 URL');
       return;
     }
+    const payload = draftToPayload(draft);
+    if (!payload.endpoint_url.startsWith('https://')) {
+      toast.error('推流机对外访问地址必须使用 https:// 协议（如 https://node.example.com:2083）');
+      return;
+    }
     setSaving(true);
     try {
-      const payload = draftToPayload(draft);
       if (editingNode) {
         await api.nodes.update(editingNode.id, payload);
         toast.success(`推流机“${payload.name}”已更新`);

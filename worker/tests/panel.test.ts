@@ -223,3 +223,23 @@ it('地区规则支持多国家列表、通配符 *、空 ASN 模拟与优先级
   const deSim = await h.data('routing-rules/simulate', 'POST', {country: 'DE', asn: ''});
   expect(deSim).toMatchObject({decision: 'node', selected_node: {id: nGlobal.id}});
 });
+it('推流机地址缺失协议头返回明确 400 而非 500，合法 HTTPS 地址可正常创建', async () => {
+  const h = setup();
+  await h.login();
+  const bad = await h.api('nodes', 'POST', {
+    name: '测试',
+    endpoint_url: 'testt.covh.eu.org',
+    region_tag: 'HK',
+    monthly_quota_bytes: 1000,
+  });
+  expect(bad.status).toBe(400);
+  expect(await bad.json()).toMatchObject({ok: false});
+  const ok = await h.data('nodes', 'POST', {
+    name: '测试',
+    endpoint_url: 'https://testt.covh.eu.org',
+    region_tag: 'HK',
+    monthly_quota_bytes: 1000,
+  });
+  expect(ok.item.endpoint_url).toBe('https://testt.covh.eu.org');
+  expect(ok.raw_secret).toBeTruthy();
+});

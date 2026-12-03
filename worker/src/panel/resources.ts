@@ -22,7 +22,7 @@ import {
   snapshot,
   type Table,
 } from '../shared/config';
-import {randomSecret, wrap, unwrap} from '../shared/crypto';
+import {base64, randomSecret, wrap, unwrap} from '../shared/crypto';
 import {schedule} from '../shared/scheduler';
 
 export const schemas = {sites: siteSchema, nodes: nodeSchema, routing_rules: ruleSchema};
@@ -68,8 +68,8 @@ secret = "${raw}"
 ${previous ? 'prev_secret = "' + previous + '"\n' : ''}heartbeat_interval_secs = 30
 idle_heartbeat_secs = 60
 `;
-  // 在持有托管二进制及 CF_API_TOKEN 的节点上执行；限制磁盘配置的初始权限。
-  const encoded = btoa(config_toml);
+  // 在持有托管二进制及 CF_API_TOKEN 的节点上执行；使用 UTF-8 安全编码防止非 ASCII 触发异常。
+  const encoded = base64(new TextEncoder().encode(config_toml));
   const install_cmd = `(umask 077 && mkdir -p /etc/emby-proxy && echo '${encoded}' | base64 -d > /etc/emby-proxy/config.toml && ./emby-proxy service install -c /etc/emby-proxy/config.toml --start)`;
   return {config_toml, install_cmd};
 }
