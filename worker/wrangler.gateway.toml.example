@@ -1,0 +1,13 @@
+name = "emby-gateway"
+main = "src/gateway-entry.ts"
+compatibility_date = "2025-10-01"
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = false
+routes = [{ pattern = "emby1.example.com", custom_domain = true }]
+
+# MASTER_KEY 通过 wrangler secret put 设置，与面板使用同一个值。
+[[d1_databases]]
+binding = "DB"
+database_name = "emby-proxy"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
