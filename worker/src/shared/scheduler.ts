@@ -38,6 +38,15 @@ function choose(pool: Node[], strategy: string) {
   return pool[0];
 }
 const sticky = new Map<string, {id: string; until: number}>();
+// 支持留空、通配符 * 或逗号分隔列表（如 "HK,TW,MO"），与管理面板预设保持一致。
+function matchesCode(pattern: string, value?: string) {
+  const tokens = pattern
+    .split(/[\s,，]+/)
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
+  if (!tokens.length || tokens.includes('*')) return true;
+  return !!value && tokens.includes(value.trim().toUpperCase());
+}
 // 站点优先于全局，再按规则优先级匹配。每次都重新判定健康状态，粘性不会绕过熔断。
 export function schedule(s: Snapshot, loc: Location, session?: string) {
   const match =
@@ -46,9 +55,9 @@ export function schedule(s: Snapshot, loc: Location, session?: string) {
         (r) =>
           r.enabled &&
           (!r.site_id || r.site_id === loc.site_id) &&
-          (!r.match_country || r.match_country === loc.country?.toUpperCase()) &&
-          (!r.match_region || r.match_region === loc.region?.toUpperCase()) &&
-          (!r.match_continent || r.match_continent === loc.continent?.toUpperCase()) &&
+          matchesCode(r.match_country, loc.country) &&
+          matchesCode(r.match_region, loc.region) &&
+          matchesCode(r.match_continent, loc.continent) &&
           (!r.match_asns.length || r.match_asns.includes(loc.asn ?? 0)),
       )
       .sort((a, b) => Number(!!b.site_id) - Number(!!a.site_id) || a.priority - b.priority)[0] ??

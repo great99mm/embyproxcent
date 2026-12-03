@@ -194,3 +194,32 @@ it('巡检离线、月底重置、幂等归档和清理', async () => {
   expect(h.sql.prepare('SELECT used_bytes FROM quota_history').all()).toEqual([{used_bytes: 100}]);
   expect(await h.data('nodes')).toMatchObject({items: [{status: 'offline', used_bytes_cycle: 0}]});
 });
+it('地区规则支持多国家列表、通配符 *、空 ASN 模拟与优先级排序', async () => {
+  const h = setup();
+  await h.login();
+  const nHk = (await h.node('HK-1')).item;
+  const nGlobal = (await h.node('US-1')).item;
+  h.sql.prepare("UPDATE nodes SET status='online',last_heartbeat_at=?").run(now());
+  await h.data('routing-rules', 'POST', {
+    name: '全球兜底',
+    priority: 999,
+    match_country: '*',
+    primary_node_ids: [nGlobal.id],
+    fallback_node_ids: [],
+    strategy: 'priority',
+  });
+  await h.data('routing-rules', 'POST', {
+    name: '港澳台专线',
+    priority: 10,
+    match_country: 'HK,TW,MO',
+    primary_node_ids: [nHk.id],
+    fallback_node_ids: [nGlobal.id],
+    strategy: 'priority',
+  });
+  const list = await h.data('routing-rules');
+  expect(list.items.map((r: {name: string}) => r.name)).toEqual(['港澳台专线', '全球兜底']);
+  const twSim = await h.data('routing-rules/simulate', 'POST', {country: 'TW', asn: ''});
+  expect(twSim).toMatchObject({decision: 'node', selected_node: {id: nHk.id}});
+  const deSim = await h.data('routing-rules/simulate', 'POST', {country: 'DE', asn: ''});
+  expect(deSim).toMatchObject({decision: 'node', selected_node: {id: nGlobal.id}});
+});

@@ -13,8 +13,12 @@ import {
 } from '../shared/base';
 import {sign, sha, equal, passwordHash, randomSecret} from '../shared/crypto';
 
-const cookie = (value: string, age: number) => ({
-  'Set-Cookie': `ep_session=${value}; Max-Age=${age}; Path=/; HttpOnly; Secure; SameSite=Strict`,
+// 生产环境强制 Secure；本地 HTTP 调试时自动省略以便浏览器携带同源会话 Cookie。
+const cookie = (req: Request, value: string, age: number) => ({
+  'Set-Cookie':
+    `ep_session=${value}; Max-Age=${age}; Path=/; HttpOnly` +
+    (new URL(req.url).protocol === 'https:' ? '; Secure' : '') +
+    '; SameSite=Strict',
 });
 const credentials = z.string().min(1).max(1024);
 async function admin(env: Env) {
@@ -125,7 +129,7 @@ async function login(req: Request, env: Env, config: Row) {
     msg = expires_at + '.' + config.session_version;
   return success(
     {role: 'admin', expires_at},
-    cookie(msg + '.' + (await sign(env.MASTER_KEY, 'panel-session', msg)), 86400),
+    cookie(req, msg + '.' + (await sign(env.MASTER_KEY, 'panel-session', msg)), 86400),
   );
 }
 export async function authenticate(req: Request, env: Env, path: string) {
@@ -148,7 +152,7 @@ export async function authenticate(req: Request, env: Env, path: string) {
         env.DB,
         'UPDATE admin_config SET session_version=session_version+1 WHERE id=1',
       ).run();
-    return success({logged_out: true}, cookie('', 0));
+    return success({logged_out: true}, cookie(req, '', 0));
   }
   check(role, '请先登录', 401, 'UNAUTHORIZED');
   const sensitive =
@@ -184,7 +188,7 @@ export async function authenticate(req: Request, env: Env, path: string) {
       config.password_hash,
     ).run();
     check(updated.meta.changes, '密码已更改，请重新登录', 409);
-    return success({updated: true}, cookie('', 0));
+    return success({updated: true}, cookie(req, '', 0));
   }
   const cols = 'id,name,role,enabled,created_at,last_used_at';
   if (path === 'auth/api-keys' && method === 'GET')

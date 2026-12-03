@@ -1,5 +1,17 @@
 import {z} from 'zod';
-import {body, check, now, one, rows, stmt, success, type Env, type Row} from '../shared/base';
+import {
+  body,
+  check,
+  now,
+  one,
+  parseJson,
+  readBytes,
+  rows,
+  stmt,
+  success,
+  type Env,
+  type Row,
+} from '../shared/base';
 import {
   siteSchema,
   nodeSchema,
@@ -68,9 +80,10 @@ async function nodeAction(req: Request, env: Env, row: Row, action: string) {
     return success(await provisioning(env, row, req));
   if (req.method !== 'POST') return null;
   if (action === 'rotate-secret') {
+    const rawBody = await readBytes(req.body, 65536);
     const {grace_hours} = z
       .object({grace_hours: z.number().min(0).max(168).default(24)})
-      .parse(req.body ? await body(req) : {});
+      .parse(rawBody.length ? parseJson(new TextDecoder().decode(rawBody)) : {});
     const raw_secret = randomSecret(),
       enc = await wrap(env.MASTER_KEY, id, raw_secret);
     const [changed] = await env.DB.batch([
@@ -145,16 +158,24 @@ export async function resources(req: Request, env: Env, path: string) {
         site_id: identifier.nullish(),
         country: z.string(),
         region: z.string().optional(),
-        asn: z.coerce.number().int().optional(),
+        asn: z.preprocess(
+          (v) => (v === '' || v === null || v === undefined ? undefined : Number(v)),
+          z.number().int().positive().optional(),
+        ),
         continent: z.string().optional(),
       })
       .parse(await body(req));
     return success(schedule(await snapshot(db), {...loc, site_id: loc.site_id ?? undefined}));
   }
-  if (!id && req.method === 'GET')
+  if (!id && req.method === 'GET') {
+    const order =
+      table === 'routing_rules'
+        ? 'CASE WHEN site_id IS NULL THEN 1 ELSE 0 END,priority,id'
+        : 'name,id';
     return success({
-      items: (await rows(db, 'SELECT * FROM ' + table + ' ORDER BY name,id')).map(publicItem),
+      items: (await rows(db, 'SELECT * FROM ' + table + ' ORDER BY ' + order)).map(publicItem),
     });
+  }
   if (!id && req.method === 'POST') {
     const fields = encode(schema.parse(await body(req))),
       key = crypto.randomUUID();

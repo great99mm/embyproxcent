@@ -1,8 +1,55 @@
 # emby-proxy
 
-Linux 单文件 Emby HTTPS 反向代理。播放器只需连接部署机的 `https://域名:2083`。代理在服务端跟随播放重定向，将 PlaybackInfo、HLS 和 DASH 中的后端地址改写为本站播放链接。视频、字幕和 WebSocket 数据流按需转发。
+基于 **Cloudflare Workers + D1（边缘控制面与调度网关）** 与 **Rust 单文件 HTTPS 推流反代机（分布式数据面）** 的 Emby 反代与智能调度平台，同时完全保留原有 Rust 单机独立反代模式。
 
-## 快速启动
+## 架构概览
+
+仓库采用单仓三模块结构，适配 Cloudflare 免费版（无需单独维护 CF Pages）：
+
+- **根目录 (`src/`)**：Rust `emby-proxy` 推流反代程序，支持 `standalone`（单机模式）与 `managed`（受控推流机模式：一机一密零直连门禁、AES-256-GCM 能力令牌验签、302 跟随与 HLS/DASH 续签、精确字节流量计量与 HMAC 幂等心跳上报）。
+- **`worker/`**：Cloudflare 双 Worker 后端（共用同一个 D1 数据库与 `MASTER_KEY`）：
+  - **面板 Worker (`wrangler.panel.toml.example`)**：通过 Workers Static Assets 免费托管 `web/dist` 静态管理面板（不扣每日 10 万次 Worker 请求额度），同源提供 `/panel/api/v1/*` 管理接口、`/control/v1/heartbeat` 推流机心跳接收与 Cron 定时巡检/周期配额重置。
+  - **网关 Worker (`wrangler.gateway.toml.example`)**：按独立一级子域名路由各 Emby 源站，提供 `request.cf` 地区/运营商预设调度、流量耗尽自动切换与全节点耗尽默认 Workers 零拷贝兜底、四层防盗链、跨用户共享的图片边缘缓存加速，以及真实播放/设备/访问批量聚合统计。
+- **`web/`**：React 19 + TypeScript + Vite + Tailwind CSS 静态管理面板（总览大屏、源站管理、推流机管理与一键配置生成、地区预设调度与模拟器、播放热力图与设备分析、防盗链与备份恢复）。
+
+## Cloudflare Workers 分布式部署步骤
+
+1. **构建静态管理面板**
+
+```sh
+cd web
+npm ci
+npm run build
+```
+
+2. **初始化 D1 数据库并部署双 Worker**
+
+```sh
+cd ../worker
+npm ci
+cp wrangler.panel.toml.example wrangler.panel.toml
+cp wrangler.gateway.toml.example wrangler.gateway.toml
+# 将两份配置中的 database_id 与路由域名替换为你的 Cloudflare D1 ID 及一级子域名
+npx wrangler d1 migrations apply emby-proxy --remote -c wrangler.panel.toml
+
+# 为两个 Worker 写入同一个 32 字节标准 Base64 MASTER_KEY，并为面板设置初始管理员密码
+npx wrangler secret put MASTER_KEY -c wrangler.panel.toml
+npx wrangler secret put ADMIN_BOOTSTRAP_PASSWORD -c wrangler.panel.toml
+npx wrangler secret put MASTER_KEY -c wrangler.gateway.toml
+
+npx wrangler deploy -c wrangler.panel.toml
+npx wrangler deploy -c wrangler.gateway.toml
+```
+
+3. **接入 Rust 推流反代机（受控模式）**
+
+在面板「反代推流机」页面新增节点，面板会自动生成对应节点密钥、`mode = "managed"` 的 `config.toml` 及一键安装命令。在推流机上编译或放置 `emby-proxy` 二进制并按提示启动即可接入主控心跳与调度。
+
+---
+
+## 单机模式快速启动（Standalone）
+
+播放器只需连接部署机的 `https://域名:2083`。代理在服务端跟随播放重定向，将 PlaybackInfo、HLS 和 DASH 中的后端地址改写为本站播放链接。视频、字幕和 WebSocket 数据流按需转发。
 
 ```sh
 cargo build --release --locked
