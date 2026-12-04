@@ -255,17 +255,73 @@ port80_owner_info() {
   fi
 }
 
-ensure_acme_sh() {
-  if [ -x "${ACME_SH}" ]; then
+# 校验邮箱是否合法且不包含 Let's Encrypt 禁止的占位域名
+is_forbidden_or_invalid_email() {
+  local e="$1"
+  if [[ ! "${e}" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
     return 0
   fi
+  local dom="${e##*@}"
+  dom="${dom,,}"
+  if [[ "${dom}" =~ (^|\.)(example\.(com|org|net)|localhost|invalid|test)$ ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# 交互获取真实邮箱；直接回车表示留空匿名向 Let's Encrypt 注册，绝不使用占位默认邮箱
+prompt_valid_email_or_empty() {
+  local reply=""
+  while true; do
+    reply=$(prompt_input "请输入证书通知邮箱（留空直接回车则无邮箱匿名注册，切勿填 example.com）" "")
+    if [ -z "${reply}" ]; then
+      printf ""
+      return 0
+    fi
+    if is_forbidden_or_invalid_email "${reply}"; then
+      log_warn "邮箱格式无效或使用了被 CA 禁用的占位域名（如 example.com），请重新输入真实邮箱或直接回车跳过。" >/dev/tty
+      continue
+    fi
+    printf "%s" "${reply}"
+    return 0
+  done
+}
+
+# 确保 acme.sh 已安装且账户配置中不含无效/禁用占位邮箱（每次运行均自检，支持失败后干净重跑）
+ensure_acme_sh() {
   ensure_base_tools
-  local email
-  email=$(prompt_input "首次安装 acme.sh 请输入证书通知邮箱（用于 Let's Encrypt 到期提醒）" "admin@example.com")
-  log_info "正在安装 acme.sh..."
-  curl -fsSL https://get.acme.sh | sh -s email="${email}"
-  "${ACME_SH}" --set-default-ca --server letsencrypt
-  log_ok "acme.sh 安装完成（默认 CA 已设为 Let's Encrypt）"
+  local conf="${HOME}/.acme.sh/account.conf"
+
+  if [ ! -x "${ACME_SH}" ]; then
+    local email
+    email=$(prompt_valid_email_or_empty)
+    log_info "正在安装 acme.sh..."
+    if [ -n "${email}" ]; then
+      curl -fsSL https://get.acme.sh | sh -s email="${email}"
+    else
+      curl -fsSL https://get.acme.sh | sh -s
+    fi
+    "${ACME_SH}" --set-default-ca --server letsencrypt
+    log_ok "acme.sh 安装完成（默认 CA 已设为 Let's Encrypt）"
+  else
+    "${ACME_SH}" --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
+  fi
+
+  # 自检上次失败可能遗留的 example.com 占位邮箱：发现后立刻清理并重新询问
+  if [ -f "${conf}" ]; then
+    local saved_email
+    saved_email=$(grep -E "^[[:space:]]*ACCOUNT_EMAIL=" "${conf}" | tail -n 1 | sed -E "s/^[^=]+=['\"]?([^'\"]*)['\"]?$/\1/" || true)
+    if [ -n "${saved_email}" ] && is_forbidden_or_invalid_email "${saved_email}"; then
+      log_warn "检测到上次残留的无效占位邮箱（${saved_email}），已自动清理，将重新配置账户邮箱。"
+      sed -i.bak '/^[[:space:]]*ACCOUNT_EMAIL=/d' "${conf}" 2>/dev/null || true
+      rm -rf "${HOME}/.acme.sh/ca/acme-v02.api.letsencrypt.org" 2>/dev/null || true
+      local fresh_email
+      fresh_email=$(prompt_valid_email_or_empty)
+      if [ -n "${fresh_email}" ]; then
+        echo "ACCOUNT_EMAIL='${fresh_email}'" >> "${conf}"
+      fi
+    fi
+  fi
 }
 
 install_cert_files_from_acme() {
@@ -332,9 +388,15 @@ issue_cert_http80() {
         install_packages certbot
       fi
       local email
-      email=$(prompt_input "请输入 Let's Encrypt 通知邮箱" "admin@example.com")
+      email=$(prompt_valid_email_or_empty)
       log_info "正在通过 certbot --standalone 监听 80 端口申请证书..."
-      if certbot certonly --standalone --non-interactive --agree-tos -m "${email}" -d "${domain}"; then
+      local certbot_args=(certonly --standalone --non-interactive --agree-tos -d "${domain}")
+      if [ -n "${email}" ]; then
+        certbot_args+=(-m "${email}")
+      else
+        certbot_args+=(--register-unsafely-without-email)
+      fi
+      if certbot "${certbot_args[@]}"; then
         mkdir -p "${CERT_DIR}"
         chmod 700 "${CERT_DIR}"
         ln -sf "/etc/letsencrypt/live/${domain}/fullchain.pem" "${CERT_FULLCHAIN}"
@@ -386,19 +448,25 @@ issue_cert_dns_manual() {
   txt_host=$(grep -E "Domain:" "${out_file}" | head -n 1 | sed -E "s/.*Domain:[[:space:]]*'?([^']+)'?.*/\1/" || true)
   txt_val=$(grep -E "TXT value:" "${out_file}" | head -n 1 | sed -E "s/.*TXT value:[[:space:]]*'?([^']+)'?.*/\1/" || true)
 
+  if [ -z "${txt_host}" ] || [ -z "${txt_val}" ]; then
+    echo ""
+    log_err "获取 DNS TXT 校验值失败，Let's Encrypt / acme.sh 返回如下错误："
+    echo -e "${RED}----------------------------------------------------------------${NC}"
+    cat "${out_file}"
+    echo -e "${RED}----------------------------------------------------------------${NC}"
+    rm -f "${out_file}"
+    return 1
+  fi
+
   echo ""
   echo -e "${CYAN}================================================================${NC}"
   echo -e "${BOLD}  请前往你的域名 DNS 控制台，添加以下 TXT 解析记录：${NC}"
   echo -e "${CYAN}----------------------------------------------------------------${NC}"
-  if [ -n "${txt_host}" ] && [ -n "${txt_val}" ]; then
-    echo -e "  记录类型（Type）        : ${GREEN}TXT${NC}"
-    echo -e "  完整主机记录（Name）    : ${YELLOW}${txt_host}${NC}"
-    echo -e "  记录值（Value / 内容）  : ${GREEN}${txt_val}${NC}"
-    echo -e "${CYAN}----------------------------------------------------------------${NC}"
-    echo -e "  提示：不同厂商后台填法不同，如只需填前缀请去掉主域名后缀。"
-  else
-    cat "${out_file}"
-  fi
+  echo -e "  记录类型（Type）        : ${GREEN}TXT${NC}"
+  echo -e "  完整主机记录（Name）    : ${YELLOW}${txt_host}${NC}"
+  echo -e "  记录值（Value / 内容）  : ${GREEN}${txt_val}${NC}"
+  echo -e "${CYAN}----------------------------------------------------------------${NC}"
+  echo -e "  提示：不同厂商后台填法不同，如只需填前缀请去掉主域名后缀。"
   echo -e "${CYAN}================================================================${NC}"
   rm -f "${out_file}"
 
