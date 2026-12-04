@@ -117,7 +117,7 @@ async function nodeAction(req: Request, env: Env, row: Row, action: string) {
   if (action === 'reset-quota' || action === 'revoke-tokens') {
     const change =
       action === 'reset-quota'
-        ? "used_bytes_cycle=0,cycle_start=unixepoch(),status=CASE WHEN last_heartbeat_at>=unixepoch()-90 THEN 'online' ELSE 'offline' END"
+        ? "used_bytes_cycle=0,used_bytes_today=0,day_start=unixepoch()/86400*86400,cycle_start=unixepoch(),status=CASE WHEN last_heartbeat_at>=unixepoch()-90 THEN 'online' ELSE 'offline' END"
         : 'revoked_before=unixepoch()+1';
     const item = await one(env.DB, 'UPDATE nodes SET ' + change + ' WHERE id=? RETURNING *', id);
     return success({item: publicItem(item!)});

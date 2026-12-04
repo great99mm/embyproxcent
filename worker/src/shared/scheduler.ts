@@ -10,17 +10,32 @@ export interface Location {
 }
 function eligibility(node: Node) {
   if (!node.enabled) return '节点已禁用';
-  if (
-    node.status === 'exhausted' ||
-    (node.monthly_quota_bytes &&
-      node.used_bytes_cycle >= (node.monthly_quota_bytes * node.cutoff_pct) / 100)
-  )
+  const t = now();
+  const todayStart = t - (t % 86400);
+  const usedToday = node.day_start >= todayStart ? node.used_bytes_today : 0;
+  const monthlyOut =
+    node.monthly_quota_bytes > 0 &&
+    node.used_bytes_cycle >= (node.monthly_quota_bytes * node.cutoff_pct) / 100;
+  const dailyOut =
+    node.daily_quota_bytes > 0 && usedToday >= (node.daily_quota_bytes * node.cutoff_pct) / 100;
+  if (monthlyOut) return '月流量已耗尽';
+  if (dailyOut) return '日流量已耗尽';
+  if (node.status === 'exhausted' && (node.day_start >= todayStart || !node.daily_quota_bytes))
     return '流量已耗尽';
-  if (node.status !== 'online' || node.last_heartbeat_at < now() - 90) return '节点离线';
+  if (
+    (node.status !== 'online' && node.status !== 'exhausted') ||
+    node.last_heartbeat_at < t - 90
+  )
+    return '节点离线';
   return '';
 }
-const remaining = (n: Node) =>
-  n.monthly_quota_bytes ? 1 - n.used_bytes_cycle / n.monthly_quota_bytes : Infinity;
+const remaining = (n: Node) => {
+  const todayStart = now() - (now() % 86400);
+  const usedToday = n.day_start >= todayStart ? n.used_bytes_today : 0;
+  const monthly = n.monthly_quota_bytes ? 1 - n.used_bytes_cycle / n.monthly_quota_bytes : Infinity;
+  const daily = n.daily_quota_bytes ? 1 - usedToday / n.daily_quota_bytes : Infinity;
+  return Math.min(monthly, daily);
+};
 function choose(pool: Node[], strategy: string) {
   if (strategy === 'lowest_rtt')
     return pool.reduce((a, b) =>

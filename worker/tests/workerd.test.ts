@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {readdirSync, readFileSync} from 'node:fs';
 import {build} from 'esbuild';
 import {Miniflare, Response as UpstreamResponse} from 'miniflare';
 import {unstable_splitSqlQuery} from 'wrangler';
@@ -38,8 +38,11 @@ it('workerd 实际执行共享 D1 的双入口、迁移与 Range 兜底', async 
   });
   try {
     const db = await mf.getD1Database('DB', 'panel');
-    const migration = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
-    await db.batch(unstable_splitSqlQuery(migration).map((sql) => db.prepare(sql)));
+    const migDir = new URL('../migrations/', import.meta.url);
+    for (const file of readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort()) {
+      const migration = readFileSync(new URL(file, migDir), 'utf8');
+      await db.batch(unstable_splitSqlQuery(migration).map((sql) => db.prepare(sql)));
+    }
     const panel = await mf.getWorker('panel'),
       gateway = await mf.getWorker('gateway');
     const prefix = 'https://panel.example.com/panel/api/v1/';

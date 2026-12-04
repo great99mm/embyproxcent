@@ -444,6 +444,11 @@ export function DashboardPage() {
                     node.monthly_quota_bytes > 0
                       ? (node.used_bytes_cycle / node.monthly_quota_bytes) * 100
                       : 0;
+                  const todayStartSec = Math.floor(Date.now() / 1000 / 86400) * 86400;
+                  const usedToday =
+                    (node.day_start ?? 0) >= todayStartSec ? Number(node.used_bytes_today ?? 0) : 0;
+                  const dailyQuota = Number(node.daily_quota_bytes ?? 0);
+                  const dailyPct = dailyQuota > 0 ? (usedToday / dailyQuota) * 100 : 0;
 
                   return (
                     <div
@@ -473,7 +478,9 @@ export function DashboardPage() {
                           <span className="text-ink-muted">本月配额</span>
                           <span className="tabular-nums text-ink-secondary">
                             {formatBytes(node.used_bytes_cycle)} /{' '}
-                            {formatBytes(node.monthly_quota_bytes)} ({pct.toFixed(1)}%)
+                            {node.monthly_quota_bytes > 0
+                              ? `${formatBytes(node.monthly_quota_bytes)} (${pct.toFixed(1)}%)`
+                              : '不限'}
                           </span>
                         </div>
                         <QuotaBar
@@ -482,6 +489,23 @@ export function DashboardPage() {
                           warnPct={node.warn_pct ?? 80}
                           cutoffPct={node.cutoff_pct ?? 98}
                         />
+                        {dailyQuota > 0 && (
+                          <div className="pt-1.5">
+                            <div className="mb-1 flex items-center justify-between text-xs">
+                              <span className="text-ink-muted">今日配额</span>
+                              <span className="tabular-nums text-ink-secondary">
+                                {formatBytes(usedToday)} / {formatBytes(dailyQuota)} (
+                                {dailyPct.toFixed(1)}%)
+                              </span>
+                            </div>
+                            <QuotaBar
+                              used={usedToday}
+                              limit={dailyQuota}
+                              warnPct={node.warn_pct ?? 80}
+                              cutoffPct={node.cutoff_pct ?? 98}
+                            />
+                          </div>
+                        )}
                       </div>
 
                       <div className="mt-3.5 flex items-center justify-between border-t border-line pt-2.5 text-xs text-ink-secondary">

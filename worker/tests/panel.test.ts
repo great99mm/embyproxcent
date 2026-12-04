@@ -297,3 +297,55 @@ it('在线检查更新与触发 GitHub Actions 同步升级', async () => {
     spy.mockRestore();
   }
 });
+it('推流机日流量上限触发熔断并在次日巡检自动清零恢复', async () => {
+  const h = setup();
+  await h.login();
+  const {item: n, raw_secret} = await h.data('nodes', 'POST', {
+    name: '日限节点',
+    endpoint_url: 'https://daily.example.com:2083',
+    monthly_quota_bytes: 100000,
+    daily_quota_bytes: 1000,
+    cutoff_pct: 90,
+  });
+  const t = now();
+  const payload = JSON.stringify({
+    report_seq: 1,
+    uptime_sec: 10,
+    version: '0.2.0',
+    active_conns: 1,
+    delta_egress_bytes: 950,
+    delta_ingress_bytes: 0,
+    delta_requests: 1,
+    delta_errors_5xx: 0,
+    by_site: [],
+    active_sessions: [],
+  });
+  const nonce = '1122334455667788';
+  const sig = await sign(raw_secret, 'control-hmac:' + n.id, [t, nonce, await sha(payload)].join('\n'));
+  const hb = await panel.fetch(
+    new Request('https://panel.example.com/control/v1/heartbeat', {
+      method: 'POST',
+      body: payload,
+      headers: {
+        'X-EP-Node-Id': n.id,
+        'X-EP-Nonce': nonce,
+        'X-EP-Ts': String(t),
+        'X-EP-Sig': sig,
+      },
+    }),
+    h.env,
+  );
+  expect(await hb.json()).toMatchObject({status: 'exhausted', quota_exhausted: true});
+  const simDay1 = await h.data('routing-rules/simulate', 'POST', {country: 'CN'});
+  expect(simDay1.decision).toBe('worker_fallback');
+  expect(simDay1.candidates[0]).toMatchObject({eligible: false, reason: '日流量已耗尽'});
+
+  // 次日 UTC 零点后，巡检自动清零当日用量并恢复可用（月周期用量保留）
+  const nextDay = t - (t % 86400) + 86400 + 10;
+  h.sql.prepare('UPDATE nodes SET last_heartbeat_at=? WHERE id=?').run(nextDay - 10, n.id);
+  await maintain(h.env, nextDay);
+  const after = (await h.data('nodes')).items[0];
+  expect(after.used_bytes_today).toBe(0);
+  expect(after.used_bytes_cycle).toBe(950);
+  expect(after.status).toBe('online');
+});

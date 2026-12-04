@@ -2,7 +2,7 @@ import {now, rows, stmt, type Env} from '../shared/base';
 import {settings, type Settings} from '../shared/config';
 import {unwrap} from '../shared/crypto';
 
-import {cycleBoundary, rollover} from '../shared/quota';
+import {cycleBoundary, dailyRollover, rollover} from '../shared/quota';
 
 async function calibrate(env: Env, config: Settings, time: number) {
   if (!config.cf_api_token || !config.cf_account_id || !config.cf_graphql_enabled) return;
@@ -86,9 +86,10 @@ export async function maintain(env: Env, time = now()) {
       monthly,
     ),
   );
-  for (const n of await rows(db, 'SELECT id,cycle_start,quota_reset_day FROM nodes')) {
+  for (const n of await rows(db, 'SELECT id,cycle_start,quota_reset_day,day_start FROM nodes')) {
     statements.push(
       ...rollover(db, String(n.id), Number(n.quota_reset_day), Number(n.cycle_start), time),
+      ...dailyRollover(db, String(n.id), Number(n.day_start || 0), time),
     );
   }
   await db.batch(statements);

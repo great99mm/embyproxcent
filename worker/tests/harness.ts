@@ -1,5 +1,5 @@
 import {DatabaseSync, type SQLInputValue} from 'node:sqlite';
-import {readFileSync} from 'node:fs';
+import {readdirSync, readFileSync} from 'node:fs';
 import {expect} from 'vitest';
 import panel from '../src/panel-entry';
 import gateway from '../src/gateway-entry';
@@ -10,7 +10,10 @@ import vector from './fixtures/dispatch-v2.json';
 // 使用真实 SQLite 运行迁移、触发器和事务。仅适配 D1 调用形状，不模拟 SQL 结果。
 export function setup() {
   const sql = new DatabaseSync(':memory:');
-  sql.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'));
+  const migDir = new URL('../migrations/', import.meta.url);
+  for (const file of readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort()) {
+    sql.exec(readFileSync(new URL(file, migDir), 'utf8'));
+  }
   class Statement {
     constructor(
       readonly query: string,

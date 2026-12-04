@@ -12,6 +12,8 @@ export function cycleBoundary(day: number, time: number) {
   const current = month(date.getUTCMonth());
   return time >= current ? current : month(date.getUTCMonth() - 1);
 }
+export const dayBoundary = (time: number) => time - (time % 86400);
+
 export function rollover(
   db: D1Database,
   id: string,
@@ -33,13 +35,35 @@ export function rollover(
     ),
     stmt(
       db,
-      `UPDATE nodes SET cycle_start=?,used_bytes_cycle=0,status=CASE WHEN last_heartbeat_at>=? THEN 'online' ELSE 'offline' END
+      `UPDATE nodes SET cycle_start=?,used_bytes_cycle=0,status=CASE
+        WHEN daily_quota_bytes>0 AND day_start>=? AND used_bytes_today>=daily_quota_bytes*cutoff_pct/100.0 THEN 'exhausted'
+        WHEN last_heartbeat_at>=? THEN 'online' ELSE 'offline' END
         WHERE id=? AND quota_reset_day=? AND cycle_start<?`,
       boundary,
+      dayBoundary(time),
       time - 90,
       id,
       day,
       boundary,
+    ),
+  ];
+}
+
+// 每日 UTC 零点自动清零当日流量；若月配额未耗尽则自动解除日流量熔断。
+export function dailyRollover(db: D1Database, id: string, dayStart: number, time: number) {
+  const today = dayBoundary(time);
+  if (dayStart >= today) return [];
+  return [
+    stmt(
+      db,
+      `UPDATE nodes SET day_start=?,used_bytes_today=0,status=CASE
+        WHEN monthly_quota_bytes>0 AND used_bytes_cycle>=monthly_quota_bytes*cutoff_pct/100.0 THEN 'exhausted'
+        WHEN last_heartbeat_at>=? THEN 'online' ELSE 'offline' END
+        WHERE id=? AND day_start<?`,
+      today,
+      time - 90,
+      id,
+      today,
     ),
   ];
 }

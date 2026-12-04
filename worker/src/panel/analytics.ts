@@ -61,7 +61,7 @@ export async function analytics(req: Request, db: D1Database, path: string) {
       ),
       rows(
         db,
-        'SELECT id node_id,name,region_tag,used_bytes_cycle,monthly_quota_bytes,status,active_conns,last_rtt_ms,warn_pct,cutoff_pct FROM nodes',
+        'SELECT id node_id,name,region_tag,used_bytes_cycle,monthly_quota_bytes,used_bytes_today,daily_quota_bytes,day_start,status,active_conns,last_rtt_ms,warn_pct,cutoff_pct FROM nodes',
       ),
       rows(
         db,

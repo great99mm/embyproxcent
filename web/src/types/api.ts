@@ -112,6 +112,9 @@ export interface NodeTrafficSummary {
   region_tag: string;
   used_bytes_cycle: number;
   monthly_quota_bytes: number;
+  used_bytes_today?: number;
+  daily_quota_bytes?: number;
+  day_start?: number;
   status: NodeStatus;
   active_conns: number;
   last_rtt_ms?: number | null;
@@ -302,6 +305,9 @@ export interface NodeItem {
   region_tag: string;
   monthly_quota_bytes: number;
   used_bytes_cycle: number;
+  daily_quota_bytes?: number;
+  used_bytes_today?: number;
+  day_start?: number;
   quota_reset_day: number;
   billing_mode: BillingMode;
   warn_pct: number;
@@ -324,6 +330,7 @@ export interface NodeFormPayload {
   endpoint_url: string;
   region_tag: string;
   monthly_quota_bytes: number;
+  daily_quota_bytes: number;
   quota_reset_day: number;
   billing_mode: BillingMode;
   warn_pct: number;

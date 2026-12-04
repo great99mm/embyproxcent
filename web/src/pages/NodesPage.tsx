@@ -48,6 +48,7 @@ interface NodeDraft {
   endpoint_url: string;
   region_tag: string;
   monthly_quota_gb: number;
+  daily_quota_gb: number;
   quota_reset_day: number;
   billing_mode: BillingMode;
   warn_pct: number;
@@ -61,6 +62,7 @@ const DEFAULT_DRAFT: NodeDraft = {
   endpoint_url: '',
   region_tag: 'HK',
   monthly_quota_gb: 1000,
+  daily_quota_gb: 0,
   quota_reset_day: 1,
   billing_mode: 'egress',
   warn_pct: 80,
@@ -74,7 +76,8 @@ function nodeToDraft(node: NodeItem): NodeDraft {
     name: node.name,
     endpoint_url: node.endpoint_url,
     region_tag: node.region_tag || '',
-    monthly_quota_gb: bytesToGb(node.monthly_quota_bytes) || 1000,
+    monthly_quota_gb: bytesToGb(node.monthly_quota_bytes),
+    daily_quota_gb: bytesToGb(node.daily_quota_bytes),
     quota_reset_day: Number(node.quota_reset_day || 1),
     billing_mode: node.billing_mode || 'egress',
     warn_pct: Number(node.warn_pct ?? 80),
@@ -100,6 +103,7 @@ function draftToPayload(draft: NodeDraft): NodeFormPayload {
     endpoint_url: normalizeEndpointUrl(draft.endpoint_url),
     region_tag: draft.region_tag.trim().toUpperCase(),
     monthly_quota_bytes: Math.max(0, Math.round((Number(draft.monthly_quota_gb) || 0) * BYTES_PER_GB)),
+    daily_quota_bytes: Math.max(0, Math.round((Number(draft.daily_quota_gb) || 0) * BYTES_PER_GB)),
     quota_reset_day: Math.min(28, Math.max(1, Math.round(Number(draft.quota_reset_day) || 1))),
     billing_mode: draft.billing_mode,
     warn_pct: Math.min(100, Math.max(1, Math.round(Number(draft.warn_pct) || 80))),
@@ -355,13 +359,19 @@ export function NodesPage() {
               node.monthly_quota_bytes > 0
                 ? (node.used_bytes_cycle / node.monthly_quota_bytes) * 100
                 : 0;
+            const todayStartSec = Math.floor(Date.now() / 1000 / 86400) * 86400;
+            const usedToday =
+              (node.day_start ?? 0) >= todayStartSec ? Number(node.used_bytes_today ?? 0) : 0;
+            const dailyQuota = Number(node.daily_quota_bytes ?? 0);
+            const dailyPct = dailyQuota > 0 ? (usedToday / dailyQuota) * 100 : 0;
             const isExhausted =
               node.status === 'exhausted' ||
-              (node.monthly_quota_bytes > 0 && quotaPct >= (node.cutoff_pct || 98));
+              (node.monthly_quota_bytes > 0 && quotaPct >= (node.cutoff_pct || 98)) ||
+              (dailyQuota > 0 && dailyPct >= (node.cutoff_pct || 98));
             const isWarn =
               !isExhausted &&
-              node.monthly_quota_bytes > 0 &&
-              quotaPct >= (node.warn_pct || 80);
+              ((node.monthly_quota_bytes > 0 && quotaPct >= (node.warn_pct || 80)) ||
+                (dailyQuota > 0 && dailyPct >= (node.warn_pct || 80)));
             const isBusy = busyNodeId === node.id;
 
             return (
@@ -408,13 +418,37 @@ export function NodesPage() {
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
                       <span className="tabular-nums">
-                        已用 {formatBytes(node.used_bytes_cycle)} / 上限{' '}
-                        {formatBytes(node.monthly_quota_bytes)}
+                        本月已用 {formatBytes(node.used_bytes_cycle)} / 上限{' '}
+                        {node.monthly_quota_bytes > 0
+                          ? formatBytes(node.monthly_quota_bytes)
+                          : '不限'}
                       </span>
                       <span className="text-[11px] text-ink-muted">
                         预警 {node.warn_pct}% · 熔断 {node.cutoff_pct}%
                       </span>
                     </div>
+
+                    {(dailyQuota > 0 || usedToday > 0) && (
+                      <div className="space-y-1.5 border-t border-line/70 pt-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-ink-muted">今日流量（UTC 0 点重置）</span>
+                          <span className="tabular-nums text-ink-secondary">
+                            {formatBytes(usedToday)} /{' '}
+                            {dailyQuota > 0
+                              ? `${formatBytes(dailyQuota)} (${dailyPct.toFixed(1)}%)`
+                              : '不限'}
+                          </span>
+                        </div>
+                        {dailyQuota > 0 && (
+                          <QuotaBar
+                            used={usedToday}
+                            limit={dailyQuota}
+                            warnPct={node.warn_pct}
+                            cutoffPct={node.cutoff_pct}
+                          />
+                        )}
+                      </div>
+                    )}
 
                     {isExhausted && (
                       <div className="flex items-center gap-1.5 rounded-lg bg-danger/12 px-2.5 py-1.5 text-xs text-danger">
@@ -592,18 +626,32 @@ export function NodesPage() {
             />
           </Field>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <Field label="月配额（GB）" required>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="月配额（GB）" hint="0 表示不限制月流量">
               <Input
                 type="number"
                 min={0}
                 step={10}
                 value={draft.monthly_quota_gb}
                 onChange={(e) =>
-                  setDraft({ ...draft, monthly_quota_gb: Number(e.target.value) || 0 })
+                  setDraft({ ...draft, monthly_quota_gb: Math.max(0, Number(e.target.value) || 0) })
                 }
               />
             </Field>
+            <Field label="日配额（GB）" hint="0 表示不限制日流量；达到熔断比例当日停止调度，次日自动恢复">
+              <Input
+                type="number"
+                min={0}
+                step={5}
+                value={draft.daily_quota_gb}
+                onChange={(e) =>
+                  setDraft({ ...draft, daily_quota_gb: Math.max(0, Number(e.target.value) || 0) })
+                }
+              />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="账单重置日（1-28）" required>
               <Input
                 type="number"

@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {check, now, stmt, one, readBytes, parseJson, type Env, type Row} from '../shared/base';
-import {rollover} from '../shared/quota';
+import {dailyRollover, rollover} from '../shared/quota';
 import {identifier} from '../shared/config';
 import {sha, sign, equal, unwrap} from '../shared/crypto';
 const count = z.number().int().nonnegative().safe();
@@ -54,7 +54,10 @@ export async function heartbeat(req: Request, env: Env) {
   const data = report.parse(parseJson(new TextDecoder().decode(bytes)));
   const payload = JSON.stringify(data);
   // 网络超时可重试同一报告；同一序号携带不同内容或跨报告复用 nonce 均拒绝。
-  const reset = rollover(env.DB, id, Number(n.quota_reset_day), Number(n.cycle_start), time);
+  const reset = [
+    ...rollover(env.DB, id, Number(n.quota_reset_day), Number(n.cycle_start), time),
+    ...dailyRollover(env.DB, id, Number(n.day_start || 0), time),
+  ];
   const batch = await env.DB.batch<Row>([
     ...reset,
     stmt(

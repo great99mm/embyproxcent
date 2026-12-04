@@ -72,6 +72,7 @@ export const nodeSchema = z.object({
   region_tag: z.string().max(100).default(''),
   enabled: flag.default(true),
   monthly_quota_bytes: count.default(0),
+  daily_quota_bytes: count.default(0),
   quota_reset_day: positive.max(31).default(1),
   billing_mode: z.enum(['egress', 'ingress', 'both', 'bidirectional', 'max']).default('egress'),
   weight: positive.max(10000).default(1),
@@ -142,6 +143,8 @@ export type Node = z.infer<typeof nodeSchema> & {
   last_heartbeat_at: number;
   last_rtt_ms: number | null;
   used_bytes_cycle: number;
+  used_bytes_today: number;
+  day_start: number;
 };
 export type Rule = z.infer<typeof ruleSchema> & {id: string};
 export type Table = 'sites' | 'nodes' | 'routing_rules';
