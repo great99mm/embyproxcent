@@ -76,7 +76,7 @@ idle_heartbeat_secs = 60
   // 生成交互式一键安装命令：自动识别架构下载仓库二进制、检测 80 端口优先自动签发证书，占用则转入 DNS API / 手动 TXT 认证。
   const encoded = base64(new TextEncoder().encode(config_toml));
   const scriptUrl = `https://raw.githubusercontent.com/${upstreamRepo}/main/install.sh`;
-  const install_cmd = `curl -fsSL "${scriptUrl}" -o /tmp/emby-node-install.sh && bash /tmp/emby-node-install.sh --config-b64 '${encoded}' --repo '${upstreamRepo}'`;
+  const install_cmd = `curl -fsSL "${scriptUrl}" -o /tmp/epc-node-install.sh && bash /tmp/epc-node-install.sh --config-b64 '${encoded}' --repo '${upstreamRepo}'`;
   return {config_toml, install_cmd};
 }
 async function nodeAction(req: Request, env: Env, row: Row, action: string) {

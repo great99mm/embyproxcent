@@ -11,7 +11,7 @@ CERT_DIR="${CONFIG_DIR}/cert"
 CERT_FULLCHAIN="${CERT_DIR}/fullchain.pem"
 CERT_PRIVKEY="${CERT_DIR}/privkey.pem"
 BIN_PATH="/usr/local/bin/emby-proxy"
-MENU_BIN="/usr/local/bin/emby-node"
+MENU_BIN="/usr/local/bin/epc-node"
 SERVICE_NAME="emby-proxy"
 ACME_SH="${HOME}/.acme.sh/acme.sh"
 
@@ -188,7 +188,7 @@ service_status_short() {
   fi
 }
 
-# 将当前脚本安装到 /usr/local/bin/emby-node，方便日后直接运行 emby-node 呼出菜单
+# 将当前脚本安装到 /usr/local/bin/epc-node，方便日后直接运行 epc-node 呼出菜单
 install_self_menu() {
   local self_path="${BASH_SOURCE[0]:-$0}"
   if [ -f "${self_path}" ] && [ "$(realpath "${self_path}" 2>/dev/null || echo "${self_path}")" != "${MENU_BIN}" ]; then
@@ -424,7 +424,7 @@ issue_cert_dns_manual() {
 
     if "${ACME_SH}" --renew -d "${domain}" --ecc --yes-I-know-dns-manual-mode-enough-go-ahead-please; then
       install_cert_files_from_acme "${domain}"
-      log_warn "注意：手动 DNS 模式 90 天到期后需再次执行 emby-node 选「续签证书」；如需全自动续签可改用 DNS API。"
+      log_warn "注意：手动 DNS 模式 90 天到期后需再次执行 epc-node 选「续签证书」；如需全自动续签可改用 DNS API。"
       TLS_RESULT_MODE="manual"
       return 0
     fi
@@ -733,7 +733,7 @@ flow_install() {
   install_self_menu
   log_info "正在注册并启动 ${SERVICE_NAME} 系统服务..."
   "${BIN_PATH}" service install -c "${CONFIG_FILE}" --bin "${BIN_PATH}" --name "${SERVICE_NAME}" --start
-  log_ok "推流机已安装并启动！随时输入 ${CYAN}emby-node${NC} 可打开交互管理菜单。"
+  log_ok "推流机已安装并启动！随时输入 ${CYAN}epc-node${NC} 可打开交互管理菜单。"
 }
 
 # 单独更新/重签证书
@@ -858,7 +858,7 @@ show_menu() {
     port="${listen_val##*:}"
 
     echo -e "${CYAN}======================================================${NC}"
-    echo -e "${BOLD}  EmbyProxCent 推流反代机管理菜单 (emby-node)${NC}"
+    echo -e "${BOLD}  EmbyProxCent 推流反代机管理菜单 (epc-node)${NC}"
     echo -e "${CYAN}======================================================${NC}"
     echo -e "  服务状态 : $(service_status_short)"
     echo -e "  节点地址 : ${domain:-未配置}${port:+:${port}}"
