@@ -34,16 +34,74 @@ function githubHeaders(token?: string): HeadersInit {
   return headers;
 }
 
-async function fetchLatestCommit(repo: string, token?: string) {
+function decodeXmlEntities(text: string) {
+  return text
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&apos;', "'");
+}
+
+// 公开仓库的 Atom 源不占用 api.github.com 共享出口 IP 的 60次/小时 匿名限额。
+async function fetchLatestCommitFromAtom(repo: string) {
   try {
-    const resp = await fetch(`https://api.github.com/repos/${repo}/commits/main`, {
-      headers: githubHeaders(token),
+    const resp = await fetch(`https://github.com/${repo}/commits/main.atom`, {
+      headers: {
+        Accept: 'application/atom+xml, application/xml, text/xml',
+        'User-Agent': 'embyproxcent-panel',
+      },
       signal: AbortSignal.timeout(6000),
     });
     if (!resp.ok) {
       return {
         latest: null,
-        error: resp.status === 404 ? '上游仓库不存在或未公开' : `GitHub 查询失败 (${resp.status})`,
+        error: resp.status === 404 ? '上游仓库不存在或未公开' : `查询上游 Atom 源失败 (${resp.status})`,
+      };
+    }
+    const xml = await resp.text();
+    const entry = xml.match(/<entry>([\s\S]*?)<\/entry>/)?.[1];
+    const sha = entry?.match(/Grit::Commit\/([0-9a-f]{40})/i)?.[1];
+    if (!entry || !sha) {
+      return {latest: null, error: '上游仓库提交记录解析失败'};
+    }
+    const rawTitle = entry.match(/<title[^>]*>([\s\S]*?)<\/title>/)?.[1] || '';
+    const updated = entry.match(/<updated>([^<]+)<\/updated>/)?.[1]?.trim() || '';
+    const link =
+      entry.match(/<link[^>]*href="([^"]+)"/)?.[1] || `https://github.com/${repo}/commit/${sha}`;
+    return {
+      latest: {
+        sha,
+        short_sha: sha.slice(0, 7),
+        message: decodeXmlEntities(rawTitle.trim()).split('\n')[0],
+        committed_at: updated,
+        html_url: link,
+      },
+      error: null,
+    };
+  } catch {
+    return {latest: null, error: '连接 GitHub 检查更新超时'};
+  }
+}
+
+async function fetchLatestCommit(repo: string, token?: string) {
+  // 无 Token 时直接走免限流的公开 Atom 源，避开 Workers 共享 IP 的匿名 403 限流。
+  if (!token) {
+    return fetchLatestCommitFromAtom(repo);
+  }
+  try {
+    const resp = await fetch(`https://api.github.com/repos/${repo}/commits/main`, {
+      headers: githubHeaders(token),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (resp.status === 403 || resp.status === 429) {
+      return fetchLatestCommitFromAtom(repo);
+    }
+    if (!resp.ok) {
+      return {
+        latest: null,
+        error: resp.status === 404 ? '上游仓库不存在或无访问权限' : `GitHub 查询失败 (${resp.status})`,
       };
     }
     const data = await resp.json<GitHubCommit>();
@@ -59,12 +117,13 @@ async function fetchLatestCommit(repo: string, token?: string) {
       error: null,
     };
   } catch {
-    return {latest: null, error: '连接 GitHub 检查更新超时'};
+    return fetchLatestCommitFromAtom(repo);
   }
 }
 
 async function fetchLatestRun(repo: string, token?: string) {
-  if (!repo) return null;
+  // 未配置 Token 时跳过 Actions API 查询，避免 Workers 共享出口 IP 触发匿名限流。
+  if (!repo || !token) return null;
   try {
     const resp = await fetch(
       `https://api.github.com/repos/${repo}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=1`,

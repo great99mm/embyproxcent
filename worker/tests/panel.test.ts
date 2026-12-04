@@ -349,3 +349,34 @@ it('推流机日流量上限触发熔断并在次日巡检自动清零恢复', a
   expect(after.used_bytes_cycle).toBe(950);
   expect(after.status).toBe('online');
 });
+it('未配置 Token 时自动通过公开 Atom 源检查更新，避免 Workers 共享 IP 触发 403', async () => {
+  const h = setup();
+  await h.login();
+  const atomXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Grit::Commit/abcdef1234567890abcdef1234567890abcdef12</id>
+    <link type="text/html" rel="alternate" href="https://github.com/great99mm/embyproxcent/commit/abcdef1234567890abcdef1234567890abcdef12"/>
+    <title>
+      feat: Atom 免限流检测 &amp; 升级
+    </title>
+    <updated>2026-12-04T00:40:00Z</updated>
+  </entry>
+</feed>`;
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    expect(String(input)).toBe('https://github.com/great99mm/embyproxcent/commits/main.atom');
+    return new Response(atomXml, {headers: {'Content-Type': 'application/atom+xml'}});
+  });
+  try {
+    const status = await h.data('system/update-status');
+    expect(status.check_error).toBeNull();
+    expect(status.has_update).toBe(true);
+    expect(status.latest).toMatchObject({
+      short_sha: 'abcdef1',
+      message: 'feat: Atom 免限流检测 & 升级',
+      committed_at: '2026-12-04T00:40:00Z',
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
