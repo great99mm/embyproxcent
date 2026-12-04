@@ -86,7 +86,7 @@ export function LoginPage() {
             <Activity className="h-7 w-7" />
           </div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">
-            Emby Proxy 控制台
+            Emby Proxy Center
           </h1>
           <p className="mt-1.5 text-sm text-ink-secondary">
             分布式反代推流与 Cloudflare 边缘智能调度面板

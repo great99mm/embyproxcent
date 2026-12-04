@@ -268,6 +268,8 @@ export interface SiteItem {
   cache_enabled: boolean | number;
   cache_ttl_sec: number;
   cache_version: number;
+  allowed_node_ids?: string[] | null;
+  allowed_node_ids_json?: string | null;
   antihotlink?: SiteAntiHotlink;
   antihotlink_json?: string | SiteAntiHotlink;
   enabled: boolean | number;
@@ -284,6 +286,7 @@ export interface SiteFormPayload {
   fallback_mode: FallbackMode;
   cache_enabled: boolean;
   cache_ttl_sec: number;
+  allowed_node_ids: string[] | null;
   antihotlink: SiteAntiHotlink;
   enabled: boolean;
 }

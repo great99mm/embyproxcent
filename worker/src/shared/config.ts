@@ -64,6 +64,11 @@ export const siteSchema = z.object({
   fallback_mode: z.enum(['worker', 'reject']).default('worker'),
   cache_enabled: flag.default(true),
   cache_ttl_sec: count.default(0),
+  allowed_node_ids: z
+    .array(identifier)
+    .max(256)
+    .nullish()
+    .transform((v) => v ?? null),
   antihotlink: securitySchema.partial().default({}),
 });
 export const nodeSchema = z.object({
@@ -150,6 +155,7 @@ export type Rule = z.infer<typeof ruleSchema> & {id: string};
 export type Table = 'sites' | 'nodes' | 'routing_rules';
 const jsonKeys: Record<string, string> = {
   antihotlink: 'antihotlink_json',
+  allowed_node_ids: 'allowed_node_ids_json',
   primary_node_ids: 'primary_node_ids_json',
   fallback_node_ids: 'fallback_node_ids_json',
   match_asns: 'match_asns',
@@ -159,7 +165,13 @@ export function encode(input: Record<string, unknown>) {
   return Object.fromEntries(
     Object.entries(input).map(([k, v]) => [
       jsonKeys[k] || k,
-      jsonKeys[k] ? JSON.stringify(v) : typeof v === 'boolean' ? Number(v) : v,
+      jsonKeys[k]
+        ? v === null
+          ? null
+          : JSON.stringify(v)
+        : typeof v === 'boolean'
+          ? Number(v)
+          : v,
     ]),
   );
 }
@@ -168,7 +180,7 @@ export function decode(row: Row) {
   for (const [api, key] of Object.entries(jsonKeys)) {
     if (!(key in row)) continue;
     delete item[key];
-    item[api] = JSON.parse(String(row[key]));
+    item[api] = row[key] === null ? null : JSON.parse(String(row[key]));
   }
   for (const k of ['enabled', 'insecure_tls', 'cache_enabled', 'confirmed'])
     if (k in row) item[k] = Boolean(row[k]);

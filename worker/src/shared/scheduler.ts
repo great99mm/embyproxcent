@@ -77,6 +77,9 @@ export function schedule(s: Snapshot, loc: Location, session?: string) {
       )
       .sort((a, b) => Number(!!b.site_id) - Number(!!a.site_id) || a.priority - b.priority)[0] ??
     null;
+  const site = s.sites.find((v) => v.id === loc.site_id);
+  const allowedSet =
+    site && Array.isArray(site.allowed_node_ids) ? new Set(site.allowed_node_ids) : null;
   const byId = new Map(s.nodes.map((n) => [n.id, n]));
   const pools: [string, string[]][] = [
     ['primary', match?.primary_node_ids ?? []],
@@ -97,8 +100,12 @@ export function schedule(s: Snapshot, loc: Location, session?: string) {
     for (const id of ids) {
       if (seen.has(id)) continue;
       seen.add(id);
-      const n = byId.get(id),
-        reason = n ? eligibility(n) : '节点不存在';
+      const n = byId.get(id);
+      const reason = !n
+        ? '节点不存在'
+        : allowedSet && !allowedSet.has(id)
+          ? '未在该源站可用推流机范围内'
+          : eligibility(n);
       candidates.push({
         node_id: id,
         name: n?.name ?? id,
@@ -118,7 +125,6 @@ export function schedule(s: Snapshot, loc: Location, session?: string) {
     if (sticky.size >= 4096) sticky.delete(sticky.keys().next().value!);
     sticky.set(session, {id: selected.id, until: now() + 1800});
   }
-  const site = s.sites.find((v) => v.id === loc.site_id);
   const fallback = site?.fallback_mode !== 'reject' && quotaAvailable(s);
   const selected_node = selected && {
     id: selected.id,

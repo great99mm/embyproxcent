@@ -6,6 +6,7 @@ import {
   PlayCircle,
   Plus,
   RefreshCw,
+  Server,
   Shield,
   Sparkles,
   Trash2,
@@ -34,6 +35,7 @@ import { useToast } from '../contexts/ToastContext';
 import type {
   FallbackMode,
   IpBindingMode,
+  NodeItem,
   SiteFormPayload,
   SiteItem,
   SiteTestResult,
@@ -41,10 +43,13 @@ import type {
 import {
   formatRelativeTime,
   IP_BINDING_LABELS,
+  NODE_STATUS_META,
   parseSiteAntiHotlink,
   parseTextList,
   toBool,
 } from '../utils/format';
+
+type NodeScopeMode = 'all' | 'selected';
 
 interface SiteDraft {
   name: string;
@@ -54,6 +59,8 @@ interface SiteDraft {
   fallback_mode: FallbackMode;
   cache_enabled: boolean;
   cache_ttl_sec: number;
+  node_scope: NodeScopeMode;
+  allowed_node_ids: string[];
   ip_binding: IpBindingMode;
   referer_whitelist: string;
   blocked_countries: string;
@@ -70,6 +77,8 @@ const DEFAULT_DRAFT: SiteDraft = {
   fallback_mode: 'worker',
   cache_enabled: true,
   cache_ttl_sec: 86400,
+  node_scope: 'all',
+  allowed_node_ids: [],
   ip_binding: 'subnet',
   referer_whitelist: '',
   blocked_countries: '',
@@ -78,8 +87,23 @@ const DEFAULT_DRAFT: SiteDraft = {
   enabled: true,
 };
 
+function parseAllowedNodeIds(site: SiteItem): string[] | null {
+  if (Array.isArray(site.allowed_node_ids)) return site.allowed_node_ids.map(String);
+  if (site.allowed_node_ids === null) return null;
+  if (typeof site.allowed_node_ids_json === 'string' && site.allowed_node_ids_json.trim()) {
+    try {
+      const parsed = JSON.parse(site.allowed_node_ids_json) as unknown;
+      return Array.isArray(parsed) ? parsed.map(String) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function siteToDraft(site: SiteItem): SiteDraft {
   const anti = parseSiteAntiHotlink(site);
+  const allowed = parseAllowedNodeIds(site);
   return {
     name: site.name,
     host: site.host,
@@ -88,6 +112,8 @@ function siteToDraft(site: SiteItem): SiteDraft {
     fallback_mode: site.fallback_mode || 'worker',
     cache_enabled: toBool(site.cache_enabled),
     cache_ttl_sec: Number(site.cache_ttl_sec ?? 86400),
+    node_scope: allowed === null ? 'all' : 'selected',
+    allowed_node_ids: allowed ?? [],
     ip_binding: anti.ip_binding ?? 'subnet',
     referer_whitelist: (anti.referer_whitelist ?? []).join('\n'),
     blocked_countries: (anti.blocked_countries ?? []).join(', '),
@@ -106,6 +132,7 @@ function draftToPayload(draft: SiteDraft): SiteFormPayload {
     fallback_mode: draft.fallback_mode,
     cache_enabled: draft.cache_enabled,
     cache_ttl_sec: Math.max(60, Number(draft.cache_ttl_sec) || 86400),
+    allowed_node_ids: draft.node_scope === 'all' ? null : draft.allowed_node_ids,
     antihotlink: {
       ip_binding: draft.ip_binding,
       referer_whitelist: parseTextList(draft.referer_whitelist),
@@ -123,6 +150,7 @@ function draftToPayload(draft: SiteDraft): SiteFormPayload {
 export function SitesPage() {
   const toast = useToast();
   const [sites, setSites] = useState<SiteItem[]>([]);
+  const [nodes, setNodes] = useState<NodeItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -140,8 +168,9 @@ export function SitesPage() {
   const loadSites = useCallback(async () => {
     setError(null);
     try {
-      const res = await api.sites.list();
-      setSites(res.items ?? []);
+      const [sitesRes, nodesRes] = await Promise.all([api.sites.list(), api.nodes.list()]);
+      setSites(sitesRes.items ?? []);
+      setNodes(nodesRes.items ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载源站列表失败');
     } finally {
@@ -340,6 +369,20 @@ export function SitesPage() {
                         {(anti.referer_whitelist?.length ?? 0) > 0
                           ? ` · Referer 白名单(${anti.referer_whitelist?.length})`
                           : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-ink-muted">推流机范围</span>
+                      <span className="truncate text-ink-secondary">
+                        {(() => {
+                          const allowed = parseAllowedNodeIds(site);
+                          if (allowed === null) return '全部推流机可用';
+                          if (allowed.length === 0) return '仅走兜底（未勾选节点）';
+                          const names = allowed.map(
+                            (id) => nodes.find((n) => n.id === id)?.name ?? id.slice(0, 8)
+                          );
+                          return `指定 ${allowed.length} 台 · ${names.slice(0, 2).join('、')}${names.length > 2 ? '…' : ''}`;
+                        })()}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-3">
@@ -544,6 +587,116 @@ export function SitesPage() {
               label="允许自签 TLS 证书"
               description="仅当源站使用自签或过期证书时开启"
             />
+          </div>
+
+          <div className="space-y-3.5 rounded-2xl border border-line bg-subtle/50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-medium text-ink">
+                <Server className="h-4 w-4 text-accent" />
+                <span>该源站可用推流机范围</span>
+              </div>
+              <div className="inline-flex rounded-xl border border-line bg-canvas/60 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setDraft({ ...draft, node_scope: 'all' })}
+                  className={`cursor-pointer rounded-lg px-3 py-1 font-medium transition-colors ${
+                    draft.node_scope === 'all'
+                      ? 'bg-accent text-white'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  全部可用
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraft({ ...draft, node_scope: 'selected' })}
+                  className={`cursor-pointer rounded-lg px-3 py-1 font-medium transition-colors ${
+                    draft.node_scope === 'selected'
+                      ? 'bg-accent text-white'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  仅限勾选推流机
+                </button>
+              </div>
+            </div>
+
+            {draft.node_scope === 'all' ? (
+              <p className="text-xs text-ink-muted">
+                允许调度集群内所有在线且未耗尽的推流机（仍遵循地区预设规则与流量熔断）
+              </p>
+            ) : nodes.length === 0 ? (
+              <p className="text-xs text-ink-muted">
+                当前尚未添加任何推流机；不勾选节点时将直接触发本源站的耗尽兜底策略
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between text-xs text-ink-muted">
+                  <span>
+                    已勾选 <strong className="text-ink">{draft.allowed_node_ids.length}</strong> /{' '}
+                    {nodes.length} 台推流机（未勾选节点不会被该源站调度）
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({ ...draft, allowed_node_ids: nodes.map((n) => n.id) })
+                      }
+                      className="cursor-pointer text-accent hover:underline"
+                    >
+                      全选
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, allowed_node_ids: [] })}
+                      className="cursor-pointer text-ink-secondary hover:text-ink"
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {nodes.map((node) => {
+                    const checked = draft.allowed_node_ids.includes(node.id);
+                    const statusMeta = NODE_STATUS_META[node.status] ?? {
+                      label: node.status,
+                      tone: 'muted' as const,
+                    };
+                    return (
+                      <label
+                        key={node.id}
+                        className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors ${
+                          checked
+                            ? 'border-accent/50 bg-accent/12 text-ink'
+                            : 'border-line bg-elevated/60 text-ink-secondary hover:bg-hover'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const next = checked
+                                ? draft.allowed_node_ids.filter((id) => id !== node.id)
+                                : [...draft.allowed_node_ids, node.id];
+                              setDraft({ ...draft, allowed_node_ids: next });
+                            }}
+                            className="h-3.5 w-3.5 accent-accent"
+                          />
+                          <span className="truncate font-medium text-ink">{node.name}</span>
+                          {node.region_tag && (
+                            <span className="rounded bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                              {node.region_tag}
+                            </span>
+                          )}
+                        </div>
+                        <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="space-y-4 rounded-2xl border border-line bg-subtle/50 p-4">

@@ -49,7 +49,7 @@ export function AppShell() {
           </div>
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold tracking-tight text-ink">
-              Emby Proxy
+              Emby Proxy Center
             </div>
             <div className="truncate text-xs text-ink-muted">分布式反代控制中心</div>
           </div>
@@ -118,7 +118,7 @@ export function AppShell() {
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent/15 text-accent">
             <Activity className="h-4.5 w-4.5" />
           </div>
-          <span className="text-sm font-semibold text-ink">Emby Proxy</span>
+          <span className="text-sm font-semibold text-ink">Emby Proxy Center</span>
         </div>
         <div className="flex items-center gap-1.5">
           <button

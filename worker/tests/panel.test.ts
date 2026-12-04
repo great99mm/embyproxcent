@@ -425,3 +425,42 @@ it('留空部署仓库时，通过 Token 自动发现面板与网关仓库并一
     spy.mockRestore();
   }
 });
+it('源站可限定可用推流机范围（全部可用 / 仅勾选可用 / 空数组直走兜底）', async () => {
+  const h = setup();
+  await h.login();
+  const nA = (await h.node('节点A')).item;
+  const nB = (await h.node('节点B')).item;
+  h.sql.prepare("UPDATE nodes SET status='online',last_heartbeat_at=?").run(now());
+  await h.data('routing-rules', 'POST', {
+    name: '全局默认优先A',
+    priority: 1,
+    primary_node_ids: [nA.id, nB.id],
+    fallback_node_ids: [],
+    strategy: 'priority',
+  });
+  const {item: site} = await h.data('sites', 'POST', {
+    name: '限定片库',
+    host: 'limit.example.com',
+    upstream_url: 'https://origin.example.com',
+    allowed_node_ids: [nB.id],
+  });
+  expect(site.allowed_node_ids).toEqual([nB.id]);
+
+  // 虽然全局规则优先 A，但该源站仅勾选了 B，因此跳过 A 命中 B
+  const simOnlyB = await h.data('routing-rules/simulate', 'POST', {site_id: site.id, country: 'CN'});
+  expect(simOnlyB.selected_node?.id).toBe(nB.id);
+  expect(simOnlyB.candidates.find((c: {node_id: string}) => c.node_id === nA.id)).toMatchObject({
+    eligible: false,
+    reason: '未在该源站可用推流机范围内',
+  });
+
+  // 设为勾选空数组 -> 跳过所有节点直接进入 Workers 兜底
+  await h.data('sites/' + site.id, 'PUT', {allowed_node_ids: []});
+  const simNone = await h.data('routing-rules/simulate', 'POST', {site_id: site.id, country: 'CN'});
+  expect(simNone.decision).toBe('worker_fallback');
+
+  // 恢复为 null（全部可用）-> 重新命中全局优先的 A
+  await h.data('sites/' + site.id, 'PUT', {allowed_node_ids: null});
+  const simAll = await h.data('routing-rules/simulate', 'POST', {site_id: site.id, country: 'CN'});
+  expect(simAll.selected_node?.id).toBe(nA.id);
+});
