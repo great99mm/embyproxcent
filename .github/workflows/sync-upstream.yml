@@ -56,7 +56,7 @@ jobs:
             fi
           done
 
-          # 写入本次同步的上游版本元数据，供管理面板对比检查更新
+          # 写入本次同步的上游版本元数据及当前部署仓库名，供管理面板自动识别与对比检查更新
           UPSTREAM_SHA="$UPSTREAM_SHA" UPSTREAM_SHORT="$UPSTREAM_SHORT" UPSTREAM_MSG="$UPSTREAM_MSG" UPSTREAM_DATE="$UPSTREAM_DATE" SYNCED_AT="$SYNCED_AT" node -e '
             const fs = require("fs");
             const data = {
@@ -68,6 +68,14 @@ jobs:
               synced_at: process.env.SYNCED_AT,
             };
             fs.writeFileSync("worker/src/shared/upstream-version.json", JSON.stringify(data, null, 2) + "\n");
+            const selfRepo = process.env.GITHUB_REPOSITORY || "";
+            if (selfRepo && selfRepo.toLowerCase() !== (process.env.UPSTREAM_REPO || "").toLowerCase()) {
+              const owner = selfRepo.split("/")[0];
+              fs.writeFileSync(
+                "worker/src/shared/build-meta.json",
+                JSON.stringify({ deploy_panel_repo: selfRepo, deploy_gateway_repo: `${owner}/emby-gateway` }, null, 2) + "\n"
+              );
+            }
           '
 
           git config user.name "github-actions[bot]"

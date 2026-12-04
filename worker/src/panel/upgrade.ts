@@ -2,6 +2,7 @@ import {z} from 'zod';
 import {body, check, now, stmt, success, type Env} from '../shared/base';
 import {settings} from '../shared/config';
 import {unwrap} from '../shared/crypto';
+import buildMeta from '../shared/build-meta.json';
 import currentVersion from '../shared/upstream-version.json';
 
 const WORKFLOW_FILE = 'sync-upstream.yml';
@@ -179,17 +180,64 @@ async function dispatchSync(repo: string, upstreamRepo: string, token: string) {
   }
 }
 
+// 通过已配置的 Fine-grained PAT 自动发现被授权的面板/网关部署仓库，免去用户手填。
+async function discoverReposFromToken(token: string, upstreamRepo: string) {
+  if (!token) return {panel: '', gateway: ''};
+  try {
+    const resp = await fetch('https://api.github.com/user/repos?per_page=100&sort=updated', {
+      headers: githubHeaders(token),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) return {panel: '', gateway: ''};
+    const list = await resp.json<{full_name?: string; name?: string}[]>();
+    const candidates = list
+      .map((r) => ({full: String(r.full_name || ''), name: String(r.name || '').toLowerCase()}))
+      .filter((r) => r.full && r.full.toLowerCase() !== upstreamRepo.toLowerCase());
+    const panel =
+      candidates.find((r) => r.name === 'emby-panel' || r.name.includes('panel'))?.full || '';
+    const gateway =
+      candidates.find((r) => r.name === 'emby-gateway' || r.name.includes('gateway'))?.full || '';
+    return {panel, gateway};
+  } catch {
+    return {panel: '', gateway: ''};
+  }
+}
+
+async function resolveDeployRepos(
+  cfg: {upstream_repo: string; deploy_panel_repo: string; deploy_gateway_repo: string},
+  token: string,
+) {
+  const upstreamRepo = cfg.upstream_repo || 'great99mm/embyproxcent';
+  const needDiscover = !cfg.deploy_panel_repo || !cfg.deploy_gateway_repo;
+  const discovered = needDiscover && token ? await discoverReposFromToken(token, upstreamRepo) : {panel: '', gateway: ''};
+  const panelRepo = cfg.deploy_panel_repo || discovered.panel || buildMeta.deploy_panel_repo || '';
+  const inferredGateway =
+    panelRepo && panelRepo.includes('/') ? `${panelRepo.split('/')[0]}/emby-gateway` : '';
+  const gatewayRepo =
+    cfg.deploy_gateway_repo ||
+    discovered.gateway ||
+    buildMeta.deploy_gateway_repo ||
+    inferredGateway;
+  return {
+    upstreamRepo,
+    panelRepo,
+    gatewayRepo,
+    panelAutoDetected: !cfg.deploy_panel_repo && Boolean(panelRepo),
+    gatewayAutoDetected: !cfg.deploy_gateway_repo && Boolean(gatewayRepo),
+  };
+}
+
 export async function systemUpgrade(req: Request, env: Env, path: string) {
   if (path === 'system/update-status' && req.method === 'GET') {
     const cfg = await settings(env.DB);
     const token = cfg.github_sync_token
       ? await unwrap(env.MASTER_KEY, 'github-sync', cfg.github_sync_token).catch(() => '')
       : '';
-    const upstreamRepo = cfg.upstream_repo || 'great99mm/embyproxcent';
+    const resolved = await resolveDeployRepos(cfg, token);
     const [commitRes, panelRun, gatewayRun] = await Promise.all([
-      fetchLatestCommit(upstreamRepo, token || undefined),
-      fetchLatestRun(cfg.deploy_panel_repo, token || undefined),
-      fetchLatestRun(cfg.deploy_gateway_repo, token || undefined),
+      fetchLatestCommit(resolved.upstreamRepo, token || undefined),
+      fetchLatestRun(resolved.panelRepo, token || undefined),
+      fetchLatestRun(resolved.gatewayRepo, token || undefined),
     ]);
     const currentSha = currentVersion.upstream_sha || '';
     const hasUpdate = Boolean(
@@ -201,14 +249,16 @@ export async function systemUpgrade(req: Request, env: Env, path: string) {
       check_error: commitRes.error,
       has_update: hasUpdate,
       repos: {
-        upstream_repo: upstreamRepo,
-        panel_repo: cfg.deploy_panel_repo,
-        gateway_repo: cfg.deploy_gateway_repo,
-        panel_actions_url: cfg.deploy_panel_repo
-          ? `https://github.com/${cfg.deploy_panel_repo}/actions/workflows/${WORKFLOW_FILE}`
+        upstream_repo: resolved.upstreamRepo,
+        panel_repo: resolved.panelRepo,
+        gateway_repo: resolved.gatewayRepo,
+        panel_auto_detected: resolved.panelAutoDetected,
+        gateway_auto_detected: resolved.gatewayAutoDetected,
+        panel_actions_url: resolved.panelRepo
+          ? `https://github.com/${resolved.panelRepo}/actions/workflows/${WORKFLOW_FILE}`
           : '',
-        gateway_actions_url: cfg.deploy_gateway_repo
-          ? `https://github.com/${cfg.deploy_gateway_repo}/actions/workflows/${WORKFLOW_FILE}`
+        gateway_actions_url: resolved.gatewayRepo
+          ? `https://github.com/${resolved.gatewayRepo}/actions/workflows/${WORKFLOW_FILE}`
           : '',
         token_configured: Boolean(token),
       },
@@ -232,26 +282,30 @@ export async function systemUpgrade(req: Request, env: Env, path: string) {
       400,
     );
     const token = await unwrap(env.MASTER_KEY, 'github-sync', cfg.github_sync_token);
-    const upstreamRepo = cfg.upstream_repo || 'great99mm/embyproxcent';
+    const resolved = await resolveDeployRepos(cfg, token);
     const wanted = input.targets ?? [
-      ...(cfg.deploy_panel_repo ? (['panel'] as const) : []),
-      ...(cfg.deploy_gateway_repo ? (['gateway'] as const) : []),
+      ...(resolved.panelRepo ? (['panel'] as const) : []),
+      ...(resolved.gatewayRepo ? (['gateway'] as const) : []),
     ];
-    check(wanted.length > 0, '请先在下方配置至少一个部署仓库（面板仓库或网关仓库）', 400);
+    check(
+      wanted.length > 0,
+      '未能自动识别部署仓库，请在下方手动填写面板或网关部署仓库后重试',
+      400,
+    );
 
     const results = await Promise.all(
       wanted.map(async (target) => {
-        const repo = target === 'panel' ? cfg.deploy_panel_repo : cfg.deploy_gateway_repo;
+        const repo = target === 'panel' ? resolved.panelRepo : resolved.gatewayRepo;
         if (!repo) {
           return {
             target,
             repo: '',
             dispatched: false,
             actions_url: '',
-            error: target === 'panel' ? '未配置面板部署仓库' : '未配置网关部署仓库',
+            error: target === 'panel' ? '未识别到面板部署仓库' : '未识别到网关部署仓库',
           };
         }
-        const res = await dispatchSync(repo, upstreamRepo, token);
+        const res = await dispatchSync(repo, resolved.upstreamRepo, token);
         return {target, ...res};
       }),
     );

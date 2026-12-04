@@ -380,3 +380,48 @@ it('未配置 Token 时自动通过公开 Atom 源检查更新，避免 Workers 
     spy.mockRestore();
   }
 });
+it('留空部署仓库时，通过 Token 自动发现面板与网关仓库并一键触发升级', async () => {
+  const h = setup();
+  await h.login();
+  await h.data('settings', 'PUT', {github_sync_token: 'ghp_auto_discover'});
+  const dispatched: string[] = [];
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes('/user/repos')) {
+      return Response.json([
+        {full_name: 'great99mm/embyproxcent', name: 'embyproxcent'},
+        {full_name: 'alice/my-emby-panel', name: 'my-emby-panel'},
+        {full_name: 'alice/my-emby-gateway', name: 'my-emby-gateway'},
+      ]);
+    }
+    if (url.endsWith('/commits/main')) {
+      return Response.json({sha: 'f'.repeat(40), commit: {message: 'ok'}});
+    }
+    if (url.includes('/runs?per_page=1')) {
+      return Response.json({workflow_runs: []});
+    }
+    if (url.endsWith('/dispatches') && init?.method === 'POST') {
+      dispatched.push(url);
+      return new Response(null, {status: 204});
+    }
+    return new Response(null, {status: 404});
+  });
+  try {
+    const st = await h.data('system/update-status');
+    expect(st.repos).toMatchObject({
+      panel_repo: 'alice/my-emby-panel',
+      gateway_repo: 'alice/my-emby-gateway',
+      panel_auto_detected: true,
+      gateway_auto_detected: true,
+    });
+    const up = await h.data('system/upgrade', 'POST', {});
+    expect(up.results).toHaveLength(2);
+    expect(up.results.every((r: {dispatched: boolean}) => r.dispatched)).toBe(true);
+    expect(dispatched).toEqual([
+      'https://api.github.com/repos/alice/my-emby-panel/actions/workflows/sync-upstream.yml/dispatches',
+      'https://api.github.com/repos/alice/my-emby-gateway/actions/workflows/sync-upstream.yml/dispatches',
+    ]);
+  } finally {
+    spy.mockRestore();
+  }
+});

@@ -467,6 +467,8 @@ export interface SystemUpdateStatusResponse {
     upstream_repo: string;
     panel_repo: string;
     gateway_repo: string;
+    panel_auto_detected?: boolean;
+    gateway_auto_detected?: boolean;
     panel_actions_url: string;
     gateway_actions_url: string;
     token_configured: boolean;

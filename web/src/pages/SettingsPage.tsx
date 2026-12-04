@@ -797,14 +797,17 @@ export function SettingsPage() {
                     loading={upgradingTarget === 'all'}
                     disabled={
                       !draft.github_sync_token_configured ||
-                      (!draft.deploy_panel_repo.trim() && !draft.deploy_gateway_repo.trim())
+                      (!draft.deploy_panel_repo.trim() &&
+                        !draft.deploy_gateway_repo.trim() &&
+                        !updateStatus?.repos.panel_repo &&
+                        !updateStatus?.repos.gateway_repo)
                     }
                     onClick={() => void handleTriggerUpgrade()}
                   >
                     <ArrowUpCircle className="h-4 w-4" />
                     一键在线升级（面板 + 网关）
                   </Button>
-                  {draft.deploy_panel_repo.trim() && (
+                  {(draft.deploy_panel_repo.trim() || updateStatus?.repos.panel_repo) && (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -815,7 +818,7 @@ export function SettingsPage() {
                       仅升级面板
                     </Button>
                   )}
-                  {draft.deploy_gateway_repo.trim() && (
+                  {(draft.deploy_gateway_repo.trim() || updateStatus?.repos.gateway_repo) && (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -899,7 +902,7 @@ export function SettingsPage() {
                   <div>
                     <h2 className="text-base font-semibold text-ink">同步仓库与鉴权配置</h2>
                     <p className="mt-0.5 text-xs text-ink-muted">
-                      填写一键部署时生成的面板/网关 GitHub 仓库即可在上方跳转手动同步；若再填入仅含 Actions: Write 权限的 GitHub Token，即可直接在面板内一键升级
+                      面板与网关仓库支持自动识别（留空即可，仅在自定义改名时需手填）；若填入仅含 Actions: Write 权限的 GitHub Token，即可直接在面板内一键升级
                     </p>
                   </div>
 
@@ -912,17 +915,33 @@ export function SettingsPage() {
                         className="font-mono text-xs"
                       />
                     </Field>
-                    <Field label="你的面板部署仓库" hint="例如 great99mm/emby-panel">
+                    <Field
+                      label="面板部署仓库（留空自动识别）"
+                      hint={
+                        updateStatus?.repos.panel_repo && !draft.deploy_panel_repo.trim()
+                          ? `已自动识别：${updateStatus.repos.panel_repo}`
+                          : '默认自动识别，无需填写；改名后可在此手动覆盖'
+                      }
+                    >
                       <Input
-                        placeholder="owner/emby-panel"
+                        placeholder={updateStatus?.repos.panel_repo || '自动识别（如 owner/emby-panel）'}
                         value={draft.deploy_panel_repo}
                         onChange={(e) => setDraft({ ...draft, deploy_panel_repo: e.target.value })}
                         className="font-mono text-xs"
                       />
                     </Field>
-                    <Field label="你的网关部署仓库" hint="例如 great99mm/emby-gateway">
+                    <Field
+                      label="网关部署仓库（留空自动识别）"
+                      hint={
+                        updateStatus?.repos.gateway_repo && !draft.deploy_gateway_repo.trim()
+                          ? `已自动识别：${updateStatus.repos.gateway_repo}`
+                          : '默认自动识别，无需填写；改名后可在此手动覆盖'
+                      }
+                    >
                       <Input
-                        placeholder="owner/emby-gateway"
+                        placeholder={
+                          updateStatus?.repos.gateway_repo || '自动识别（如 owner/emby-gateway）'
+                        }
                         value={draft.deploy_gateway_repo}
                         onChange={(e) =>
                           setDraft({ ...draft, deploy_gateway_repo: e.target.value })
