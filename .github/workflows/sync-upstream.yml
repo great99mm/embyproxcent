@@ -50,7 +50,7 @@ jobs:
             fi
           done
 
-          for file in package.json Cargo.toml Cargo.lock README.md config.example.toml .dev.vars.example .gitignore; do
+          for file in package.json Cargo.toml Cargo.lock README.md config.example.toml install.sh .dev.vars.example .gitignore; do
             if [ -f "/tmp/upstream/${file}" ]; then
               cp "/tmp/upstream/${file}" "./${file}"
             fi

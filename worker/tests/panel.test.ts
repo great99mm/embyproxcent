@@ -54,7 +54,8 @@ it('站点、节点、规则 CRUD、真实模拟与备份恢复', async () => {
   const {item: site} = await h.site(),
     {item: n, raw_secret, config_toml, install_cmd} = await h.node();
   expect(config_toml).toContain(raw_secret);
-  expect(install_cmd).toContain('service install');
+  expect(install_cmd).toContain('install.sh');
+  expect(install_cmd).toContain('--config-b64');
   expect(n).not.toHaveProperty('secret_enc');
   expect((await h.api('sites', 'POST', {...site, name: '重复'})).status).toBe(409);
   expect((await h.api('sites', 'POST', {...site, host: 'a.b.example.com'})).status).toBe(400);
@@ -243,8 +244,9 @@ it('推流机地址缺失协议头返回明确 400 而非 500，合法 HTTPS 地
   expect(ok.item.endpoint_url).toBe('https://testt.covh.eu.org');
   expect(ok.raw_secret).toBeTruthy();
   expect(ok.install_cmd).toContain(
-    'https://github.com/great99mm/embyproxcent/releases/download/node-latest/emby-proxy-linux-',
+    'https://raw.githubusercontent.com/great99mm/embyproxcent/main/install.sh',
   );
+  expect(ok.install_cmd).toContain('--config-b64');
   const cfg = await h.data('settings');
   expect(cfg.settings.worker_monthly_bytes_limit).toBe(0);
   expect(cfg.settings.default_cache_ttl_sec).toBe(86400);
